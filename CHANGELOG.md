@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 - unreleased
+## 1.0.0 - 2026-12-05
 
 First release: the loader, the `cartouche` command line and the Cartouche
 manager window for Windows. The manager says when a newer Cartouche is
