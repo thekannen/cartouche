@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cartouche</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <div class="app">
+      <header class="titlebar">
+        <svg class="mark" viewBox="0 0 36 36" width="36" height="36" fill="none" aria-hidden="true">
+          <path d="M30.375 30.375H12.375C12.375 27.1463 10.1475 24.4688 5.625 22.5V13.5C10.1475 11.5312 12.375 8.85375 12.375 5.625H30.375" stroke-width="2.53125" stroke="var(--accent)" />
+          <path d="M24.1875 24.1875H15.1875C15.1875 22.5731 14.0737 21.2344 11.8125 20.25V15.75C14.0737 14.7656 15.1875 13.4269 15.1875 11.8125H24.1875" stroke-width="1.8" stroke="var(--ink)" />
+        </svg>
+        <h1>Cartouche</h1>
+        <span class="sub">Mod manager for Wonderdraft</span>
+      </header>
+
+      <div class="workspace">
+        <nav class="sidebar" aria-label="Workspace">
+          <div class="section-label">WORKSPACE</div>
+          <button type="button" class="nav-item selected" data-view="mods" aria-current="page">Mods</button>
+          <button type="button" class="nav-item" data-view="browse">Browse</button>
+          <button type="button" class="nav-item" data-view="install">Wonderdraft</button>
+          <button type="button" class="nav-item" data-view="developer">Developer</button>
+          <div class="nav-bottom">
+            <div class="section-label">ABOUT</div>
+            <button type="button" class="nav-item" data-view="about">About</button>
+          </div>
+        </nav>
+
+        <main>
+          <div id="message" class="message" role="status" hidden></div>
+
+          <section id="view-mods" class="view" aria-label="Mods">
+            <div class="heading">
+              <div class="title">
+                <h2 class="page-title">Mods</h2>
+                <p class="count" id="mod-count"></p>
+              </div>
+              <button type="button" id="check-updates">Check for updates</button>
+              <button type="button" id="add-mod" class="primary">Install Mod…</button>
+            </div>
+            <input id="mod-search" class="search" type="search" placeholder="Search mods" aria-label="Search mods" autocomplete="off" />
+            <div class="library">
+              <div class="list-col">
+                <div class="list" id="rows"></div>
+                <p class="hint" id="rows-hint"></p>
+              </div>
+              <aside class="details" id="details" aria-label="Mod details"></aside>
+            </div>
+          </section>
+
+          <section id="view-browse" class="view" aria-label="Browse" hidden>
+            <div class="heading">
+              <div class="title">
+                <h2 class="page-title">Browse</h2>
+                <p class="count" id="browse-count"></p>
+              </div>
+            </div>
+            <input id="browse-search" class="search" type="search" placeholder="Search community mods" aria-label="Search community mods" autocomplete="off" />
+            <div id="browse-notice" class="message notice" role="status" hidden></div>
+            <div class="list" id="browse-rows"></div>
+            <p class="hint" id="browse-hint"></p>
+            <p class="hint browse-foot">
+              Listed: first version reviewed. Not a security review.
+              <button type="button" class="doc-link" id="browse-terms">Terms</button>
+            </p>
+          </section>
+
+          <section id="view-install" class="view" aria-label="Wonderdraft" hidden>
+            <div class="heading">
+              <div class="title">
+                <h2 class="page-title">Wonderdraft</h2>
+                <p class="count">Install folder and loader</p>
+              </div>
+            </div>
+            <section class="setup" aria-label="Install">
+              <div class="line" id="dir-line"></div>
+              <div class="line" id="loader-line"></div>
+              <div class="line" id="version-line"></div>
+            </section>
+          </section>
+
+          <section id="view-developer" class="view" aria-label="Developer" hidden>
+            <div class="heading">
+              <div class="title">
+                <h2 class="page-title">Developer</h2>
+                <p class="count">Run a mod you're writing in Wonderdraft</p>
+              </div>
+            </div>
+
+            <section class="setup developer-card" aria-label="Development run">
+              <h3>Development run</h3>
+              <div class="line">
+                <button type="button" id="developer-project">Use Local Project…</button>
+                <span class="muted" id="developer-project-path">No project selected</span>
+              </div>
+              <div class="line">
+                <button type="button" id="developer-map">Choose Test Map…</button>
+                <span class="muted" id="developer-map-path">Start screen</span>
+                <button type="button" id="developer-clear-map" hidden>Clear</button>
+              </div>
+              <p class="muted hint">
+                Each run opens a copy of the test map. Edits saved during a run go to that copy in
+                the run's folder, not to your original map. Cartouche keeps the newest 10 runs.
+              </p>
+              <label class="line"><input type="checkbox" id="developer-include" /> Include enabled mods</label>
+              <div class="line">
+                <button type="button" id="developer-run" disabled>Run in Wonderdraft</button>
+                <span id="developer-message" role="status"></span>
+              </div>
+            </section>
+
+            <section class="setup developer-card" aria-label="Mod diagnostics">
+              <h3>Mod diagnostics</h3>
+              <pre id="developer-report"></pre>
+              <div class="line">
+                <button type="button" id="developer-refresh">Refresh</button>
+                <button type="button" id="developer-copy">Copy report</button>
+                <button type="button" id="developer-logs" disabled>Open test logs</button>
+              </div>
+            </section>
+
+            <div class="line"><button type="button" class="doc-link" data-link="docs-dev" disabled>Developer documentation</button><span class="soon">Coming soon</span></div>
+          </section>
+
+          <section id="view-about" class="view" aria-label="About" hidden>
+            <div class="about-head">
+              <svg class="mark" viewBox="0 0 36 36" width="56" height="56" fill="none" aria-hidden="true">
+                <path d="M30.375 30.375H12.375C12.375 27.1463 10.1475 24.4688 5.625 22.5V13.5C10.1475 11.5312 12.375 8.85375 12.375 5.625H30.375" stroke-width="2.53125" stroke="var(--accent)" />
+                <path d="M24.1875 24.1875H15.1875C15.1875 22.5731 14.0737 21.2344 11.8125 20.25V15.75C14.0737 14.7656 15.1875 13.4269 15.1875 11.8125H24.1875" stroke-width="1.8" stroke="var(--ink)" />
+              </svg>
+              <div>
+                <h2 class="about-name">Cartouche</h2>
+                <p class="count mono" id="about-version"></p>
+              </div>
+            </div>
+            <p class="about-text">
+              Cartouche is a free mod manager for Wonderdraft. It installs a small
+              loader beside Wonderdraft, then lets you add mods from ZIP files and turn them on
+              or off; mods run inside Wonderdraft. Mod authors are responsible for their own
+              mods; install mods from authors you trust. Changes apply the next time Wonderdraft starts.
+            </p>
+
+            <section class="setup about-card" aria-label="Updates">
+              <h3>Updates</h3>
+              <div class="line">
+                <span class="label" id="app-update-status">Not checked yet.</span>
+                <button type="button" class="quiet" id="check-app-update">Check for updates</button>
+              </div>
+              <p class="hint">Cartouche asks GitHub for the newest release's version when it starts. It downloads nothing else; updating is yours to do from the release page.</p>
+            </section>
+
+            <section class="setup about-card" aria-label="Links">
+              <h3>Links</h3>
+              <div class="line">
+                <span class="label">GitHub repository</span>
+                <button type="button" class="star" data-link="repo"><svg class="icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M8 .8l2.2 4.6 5 .7-3.6 3.5.9 5L8 12.2 3.5 14.6l.9-5L.8 6.1l5-.7z"/></svg> Star on GitHub</button>
+              </div>
+              <div class="line">
+                <span class="label">Report an issue</span>
+                <button type="button" class="quiet" data-link="issue">Open a new issue</button>
+              </div>
+              <div class="line">
+                <span class="label">Support Cartouche</span>
+                <button type="button" class="sponsor" data-link="sponsor"><svg class="icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M8 14.4S1.4 10.5 1.4 5.9C1.4 3.9 3 2.5 4.8 2.5c1.3 0 2.5.7 3.2 1.9.7-1.2 1.9-1.9 3.2-1.9 1.8 0 3.4 1.4 3.4 3.4 0 4.6-6.6 8.5-6.6 8.5z"/></svg> Buy me a coffee</button>
+              </div>
+            </section>
+
+            <section class="setup about-card" aria-label="Documentation">
+              <h3>Documentation</h3>
+              <!-- Placeholders: pages don't exist yet. Remove `disabled` and the .soon span to wire one. -->
+              <div class="line"><button type="button" class="doc-link" data-link="docs-start" disabled>Getting started</button><span class="soon">Coming soon</span></div>
+              <div class="line"><button type="button" class="doc-link" data-link="docs-mods" disabled>Writing a mod</button><span class="soon">Coming soon</span></div>
+              <div class="line"><button type="button" class="doc-link" data-link="docs-troubleshooting" disabled>Troubleshooting</button><span class="soon">Coming soon</span></div>
+              <div class="line"><button type="button" class="doc-link" data-link="changelog" disabled>Changelog</button><span class="soon">Coming soon</span></div>
+            </section>
+
+            <p class="hint">Free and open source under the MIT License.</p>
+            <p class="hint">Fonts: IBM Plex Sans, IBM Plex Mono and Newsreader, SIL Open Font License 1.1.</p>
+            <p class="unofficial">Unofficial. Not made, sponsored or endorsed by Megasploot or Tailwind Games, LLC.</p>
+          </section>
+        </main>
+      </div>
+
+      <footer class="statusbar">
+        <span class="chip" id="loader-chip"></span>
+        <span class="mono muted" id="last-run"></span>
+        <span class="mono muted" id="app-version"></span>
+        <button type="button" id="app-update" class="quiet small accent" hidden></button>
+        <span class="buttons">
+          <button type="button" id="open-log" class="quiet small">Open log</button>
+          <button type="button" id="open-mods" class="quiet small">Open mods folder</button>
+        </span>
+      </footer>
+    </div>
+
+    <dialog id="install-mod-dialog" aria-labelledby="install-mod-title">
+      <h2 id="install-mod-title">Install Mod</h2>
+      <div id="mod-pick">
+        <form id="mod-url-form">
+          <label for="mod-url">Release manifest or ZIP URL</label>
+          <div class="line">
+            <input id="mod-url" type="url" required placeholder="https://…" />
+            <button type="submit">Preview URL</button>
+          </div>
+        </form>
+        <div class="line">
+          <button type="button" id="mod-zip">Choose ZIP…</button>
+        </div>
+      </div>
+      <p id="mod-preview" role="status" hidden></p>
+      <p id="mod-warning" hidden></p>
+      <div class="buttons">
+        <button type="button" id="mod-confirm" disabled>Install</button>
+        <button type="button" id="mod-cancel">Cancel</button>
+      </div>
+    </dialog>
+
+    <dialog id="remove-dialog" aria-labelledby="remove-title">
+      <h2 id="remove-title">Remove this mod?</h2>
+      <p>It goes to the Recycle Bin, so you can restore it from there. Its on/off setting is forgotten.</p>
+      <label><input type="checkbox" id="remove-data" /> Also remove its saved data</label>
+      <div class="buttons">
+        <button type="button" id="remove-yes" class="warn">Remove</button>
+        <button type="button" id="remove-no">Cancel</button>
+      </div>
+    </dialog>
+
+    <dialog id="force-dialog">
+      <p id="force-text"></p>
+      <div class="buttons">
+        <button type="button" id="force-yes" class="warn">Turn it on anyway</button>
+        <button type="button" id="force-no">Cancel</button>
+      </div>
+    </dialog>
+
+    <dialog id="notice-dialog" aria-labelledby="notice-title" aria-describedby="notice-text">
+      <h2 id="notice-title">Mods from other people</h2>
+      <p id="notice-text">
+        Mods are made by other people and run inside Wonderdraft with full access to your computer, like Wonderdraft itself. Only turn on mods from authors you trust. A listed mod's first version was read before listing; its updates were not. Cartouche and its owner are not responsible for what mods do.
+      </p>
+      <div class="buttons">
+        <button type="button" id="notice-terms">Read the terms</button>
+        <button type="button" id="notice-yes">Turn it on</button>
+        <button type="button" id="notice-no">Cancel</button>
+      </div>
+    </dialog>
+
+    <dialog id="terms-dialog" aria-labelledby="terms-title">
+      <h2 id="terms-title">Terms</h2>
+      <div id="terms-text"></div>
+      <div class="buttons">
+        <button type="button" id="terms-close">Close</button>
+      </div>
+    </dialog>
+  </body>
+</html>

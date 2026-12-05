@@ -1,0 +1,831 @@
+// The mod manager window (spec §10). Every button calls one Rust command,
+// which saves settings, rewrites plan.json and returns the whole overview;
+// the window then redraws from it. The network is read only by the Rust
+// side (the community list, release manifests and downloads).
+
+import "@fontsource/ibm-plex-sans/latin-400.css";
+import "@fontsource/ibm-plex-sans/latin-500.css";
+import "@fontsource/ibm-plex-mono/latin-400.css";
+import "@fontsource/ibm-plex-mono/latin-500.css";
+import "@fontsource/newsreader/latin-500.css";
+import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import { bindDeveloperView } from "./developer";
+import { bindBrowse, bindTerms, hostOf, type BrowseEntry } from "./browse";
+import pkg from "../package.json";
+
+type LoaderState =
+  | { kind: "absent" }
+  | { kind: "ours" }
+  | { kind: "foreign"; head: string };
+
+interface Row {
+  id: string;
+  name: string;
+  version: string | null;
+  supports: string[];
+  enabled: boolean;
+  status: string;
+  status_text: string;
+  can_force: boolean;
+  forced_for: string | null;
+  problem: string | null;
+  last_start: string | null;
+  /** Where it was installed from: the community list, a pasted link, or a local ZIP (or unknown). */
+  source_label: "listed" | "link" | "local";
+  /** The community list removed it: the reason. It can't be switched on. */
+  blocked: string | null;
+  /** Its GitHub owner/name: where it came from, else its mod.json `repo`. */
+  repo: string | null;
+  /** Its mod.json `docs` page (https only). */
+  docs: string | null;
+  /** Its mod.json icon as a data:image/png URL. */
+  icon: string | null;
+  /** Why its declared icon can't be shown (it runs without one). */
+  icon_problem: string | null;
+}
+
+/** The mod's icon, or its first letter on a plain tile. */
+function modIcon(row: Row, size: "small" | "large"): HTMLElement {
+  if (row.icon) {
+    return el("img", { className: `mod-icon ${size}`, src: row.icon, alt: "" });
+  }
+  const letter = (row.name.trim()[0] ?? "?").toUpperCase();
+  return el("span", { className: `mod-icon ${size} placeholder`, textContent: letter });
+}
+
+interface UpdateInfo {
+  id: string;
+  installed: string;
+  available: string;
+  kind: "newer" | "different";
+}
+
+interface LastRun {
+  time: number;
+  plan_matched: boolean;
+}
+
+interface Overview {
+  state_dir: string;
+  install_dir: string | null;
+  default_install_dir: string | null;
+  target: string | null;
+  loader: LoaderState;
+  loader_current: boolean;
+  loader_older: boolean;
+  installed_loader_version: string | null;
+  loader_version: string | null;
+  refusal: string | null;
+  exe_known: boolean;
+  version: string | null;
+  version_changed: boolean;
+  rows: Row[];
+  last_run: LastRun | null;
+  notice: string | null;
+  /** Nothing changed: the first-use notice must be accepted first. */
+  needs_notice: boolean;
+}
+
+const $ = <T extends HTMLElement>(id: string): T => {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`missing #${id}`);
+  return el as T;
+};
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  props: Partial<HTMLElementTagNameMap[K]> = {},
+  ...children: (Node | string)[]
+): HTMLElementTagNameMap[K] {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+function button(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
+  const b = el("button", { type: "button", textContent: label, className: cls });
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+let busy = false;
+
+function say(text: string | null, kind: "error" | "notice" = "notice"): void {
+  const box = $("message");
+  box.hidden = !text;
+  box.textContent = text ?? "";
+  box.className = `message ${kind}`;
+}
+
+/** Commands that change what Wonderdraft loads. */
+const CHANGES = new Set(["set_enabled", "force", "unforce", "install", "uninstall", "install_mod", "remove_mod"]);
+
+/** Runs one command; draws the overview it returns, or shows its refusal.
+ * Returns the overview, or null when it was refused or another command ran. */
+async function run(command: string, args: Record<string, unknown> = {}): Promise<Overview | null> {
+  if (busy) return null;
+  busy = true;
+  document.body.classList.add("busy");
+  try {
+    const o = await invoke<Overview>(command, args);
+    draw(o);
+    const changed = CHANGES.has(command) && !o.needs_notice;
+    say(o.notice ?? (changed ? "Changes apply the next time Wonderdraft starts." : null), "notice");
+    return o;
+  } catch (e) {
+    say(String(e), "error");
+    // Redraw from disk so the window never shows a change that didn't happen.
+    try {
+      draw(await invoke<Overview>("overview"));
+    } catch {
+      /* the refusal above says enough */
+    }
+    return null;
+  } finally {
+    busy = false;
+    document.body.classList.remove("busy");
+  }
+}
+
+const showTerms = bindTerms();
+const noticeDialog = $<HTMLDialogElement>("notice-dialog");
+$("notice-terms").addEventListener("click", () => void showTerms());
+
+/** The first-use notice (spec §10). Resolves true on "Turn it on". */
+function askNotice(): Promise<boolean> {
+  return new Promise((resolve) => {
+    let answer = false;
+    $("notice-yes").onclick = () => {
+      answer = true;
+      noticeDialog.close();
+    };
+    $("notice-no").onclick = () => noticeDialog.close();
+    noticeDialog.addEventListener("close", () => resolve(answer), { once: true });
+    noticeDialog.showModal();
+  });
+}
+
+/** Switches a mod on (or forces it). When the backend asks for the notice
+ * first, nothing has changed yet: show it, and on "Turn it on" accept it and
+ * ask again. */
+async function turnOn(command: "set_enabled" | "force", args: Record<string, unknown>): Promise<void> {
+  const o = await run(command, args);
+  if (!o?.needs_notice) return;
+  if (!(await askNotice())) return;
+  if (!(await run("accept_notice"))) return;
+  await run(command, args);
+}
+
+async function chooseFolder(): Promise<void> {
+  const picked = await open({ directory: true, multiple: false, title: "Choose the Wonderdraft folder" });
+  if (typeof picked === "string") await run("set_install_dir", { path: picked });
+}
+
+interface PackagePreview {
+  id: string;
+  name: string;
+  version: string;
+  supported_wonderdraft: string[];
+  replacing: boolean;
+  source: string;
+  /** The ZIP a release manifest pointed at, when it differs from `source`. */
+  download: string | null;
+  /** It came from the community list. */
+  listed: boolean;
+  /** The whole warning when it replaces a mod installed from another source. */
+  replaces_source: string | null;
+}
+
+let currentVersion: string | null = null;
+const modDialog = $<HTMLDialogElement>("install-mod-dialog");
+const modPreview = $("mod-preview");
+const modConfirm = $<HTMLButtonElement>("mod-confirm");
+const modUrl = $<HTMLInputElement>("mod-url");
+const modWarning = $("mod-warning");
+
+function packageMessage(text: string, error = false): void {
+  modPreview.hidden = !text;
+  modPreview.textContent = text;
+  modPreview.classList.toggle("warn-text", error);
+}
+
+function warnMessage(lines: string[]): void {
+  modWarning.hidden = lines.length === 0;
+  modWarning.textContent = lines.join("\n");
+}
+
+/** Stages a package (download and checks run in Rust) and previews it. */
+async function stage(work: () => Promise<PackagePreview>, waiting: string, update = false): Promise<void> {
+  if (busy) return;
+  busy = true;
+  modConfirm.disabled = true;
+  warnMessage([]);
+  packageMessage(waiting);
+  try {
+    const preview = await work();
+    if (!modDialog.open) return;
+    const supports = currentVersion
+      ? preview.supported_wonderdraft.includes(currentVersion)
+        ? `Supports Wonderdraft ${currentVersion}.`
+        : `Support for Wonderdraft ${currentVersion} is undeclared.`
+      : `Supports ${preview.supported_wonderdraft.join(", ") || "no declared Wonderdraft versions"}.`;
+    const download = preview.download
+      ? ` Download: ${preview.download} (from ${new URL(preview.download).host}, checked against the manifest's sha256).`
+      : "";
+    const listed = preview.listed ? " Listed: first version reviewed." : "";
+    packageMessage(`${preview.name} ${preview.version}. ${supports} Source: ${preview.source}.${download}${listed}`);
+    const warnings: string[] = [];
+    if (!preview.listed) warnings.push("Not on the list. Install it only if you trust its author.");
+    if (preview.replaces_source) warnings.push(preview.replaces_source);
+    warnMessage(warnings);
+    modConfirm.textContent = update ? "Update" : preview.replacing ? "Replace installed version" : "Install";
+    modConfirm.disabled = false;
+  } catch (e) {
+    packageMessage(String(e), true);
+  } finally {
+    if (!modDialog.open) await invoke("discard_mod").catch(() => {});
+    busy = false;
+  }
+}
+
+function previewMod(kind: "zip" | "url", value: string): Promise<void> {
+  return stage(
+    () => invoke<PackagePreview>("prepare_mod", { source: { kind, value } }),
+    kind === "url" ? "Downloading and checking the package…" : "Checking the package…",
+  );
+}
+
+/** Opens the install dialog. With `work`, the package is already chosen
+ * (a listed entry or an update), so the URL and ZIP pickers are hidden. */
+function openInstall(title: string, work?: () => Promise<PackagePreview>, update = false): void {
+  if (busy) return;
+  $("install-mod-title").textContent = title;
+  $("mod-pick").hidden = !!work;
+  modUrl.value = "";
+  modConfirm.textContent = update ? "Update" : "Install";
+  modConfirm.disabled = true;
+  packageMessage("");
+  warnMessage([]);
+  modDialog.showModal();
+  if (work) void stage(work, "Downloading and checking the package…", update);
+}
+
+function installListed(entry: BrowseEntry): void {
+  openInstall(`Install ${entry.name}`, () =>
+    invoke<PackagePreview>("prepare_mod", { source: { kind: "listed", value: entry.repo } }),
+  );
+}
+
+function updateMod(row: Row): void {
+  openInstall(`Update ${row.name}`, () => invoke<PackagePreview>("prepare_update", { id: row.id }), true);
+}
+
+$("add-mod").addEventListener("click", () => openInstall("Install Mod"));
+$("mod-url-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void previewMod("url", modUrl.value);
+});
+$("mod-zip").addEventListener("click", async () => {
+  if (busy) return;
+  try {
+    const picked = await open({
+      multiple: false,
+      title: "Choose a mod ZIP",
+      filters: [{ name: "Mod ZIP", extensions: ["zip"] }],
+    });
+    if (typeof picked === "string" && modDialog.open) await previewMod("zip", picked);
+  } catch (e) {
+    packageMessage(String(e), true);
+  }
+});
+$("mod-cancel").addEventListener("click", () => modDialog.close());
+modDialog.addEventListener("close", async () => {
+  if (busy) return;
+  busy = true;
+  try {
+    await invoke("discard_mod");
+  } catch (e) {
+    say(String(e), "error");
+  } finally {
+    busy = false;
+  }
+});
+modConfirm.addEventListener("click", () => {
+  if (busy) return;
+  void run("install_mod").then(async (o) => {
+    if (!o) return;
+    browse.draw();
+    await checkUpdates();
+  });
+  modDialog.close();
+});
+
+function drawDir(o: Overview): void {
+  const line = $("dir-line");
+  line.replaceChildren(el("span", { className: "label", textContent: "Wonderdraft:" }));
+  if (o.install_dir) {
+    line.append(
+      el("span", { className: "path", textContent: o.install_dir }),
+      o.target && o.target !== "Wonderdraft"
+        ? el("span", { className: "tag", textContent: o.target })
+        : "",
+      button("Change", chooseFolder),
+    );
+    return;
+  }
+  line.append(el("span", { className: "muted", textContent: "no folder chosen yet." }));
+  if (o.default_install_dir) {
+    const dir = o.default_install_dir;
+    line.append(button(`Use ${dir}`, () => run("set_install_dir", { path: dir })));
+  }
+  line.append(button("Choose folder…", chooseFolder));
+}
+
+function drawLoader(o: Overview): void {
+  const line = $("loader-line");
+  line.replaceChildren(el("span", { className: "label", textContent: "Loader:" }));
+  if (!o.install_dir) {
+    line.append(el("span", { className: "muted", textContent: "choose the Wonderdraft folder first." }));
+    return;
+  }
+  switch (o.loader.kind) {
+    case "ours":
+      if (o.loader_current) {
+        line.append(
+          el("span", { className: "ok", textContent: "installed ✓" }),
+          button("Uninstall", () => run("uninstall")),
+          button("Reinstall", () => run("install"), "quiet"),
+        );
+      } else {
+        // An older (or other) Cartouche installed the copy Wonderdraft runs.
+        line.append(
+          el("span", { className: "warn-text", textContent: loaderUpdateText(o) }),
+          button("Update Loader", () => run("install"), "primary"),
+          button("Uninstall", () => run("uninstall"), "quiet"),
+        );
+      }
+      break;
+    case "absent":
+      line.append(el("span", { textContent: "not installed" }), button("Install", () => run("install")));
+      break;
+    case "foreign":
+      // The refusal (spec §7) explains it; there is no Install button.
+      break;
+  }
+  if (o.refusal) line.append(el("div", { className: "refusal", textContent: o.refusal }));
+}
+
+function drawVersion(o: Overview): void {
+  const line = $("version-line");
+  line.replaceChildren(el("span", { className: "label", textContent: "Version:" }));
+  if (!o.install_dir) {
+    line.append(el("span", { className: "muted", textContent: "unknown" }));
+    return;
+  }
+  if (!o.exe_known) {
+    line.append(
+      el("span", {
+        className: "muted",
+        textContent: "unknown: no Wonderdraft executable is known for this folder.",
+      }),
+    );
+    return;
+  }
+  if (o.version) {
+    line.append(
+      el("span", { className: "value", textContent: o.version }),
+      el("span", {
+        className: "muted",
+        textContent: ` (changed since last start? ${o.version_changed ? "yes" : "no"})`,
+      }),
+    );
+    return;
+  }
+  line.append(
+    el("span", {
+      className: "muted",
+      textContent: "Start Wonderdraft to detect its version. Enabled compatible mods will load the next time Wonderdraft starts.",
+    }),
+  );
+  // Fallback when detection finds nothing: name it by hand (from Wonderdraft's
+  // Help box). Saved for this exact executable only, as detection does.
+  const input = el("input", {
+    type: "text",
+    placeholder: "e.g. 1.1.8.2",
+    size: 10,
+    title: "The version in Wonderdraft's Help box",
+  });
+  input.setAttribute("aria-label", "Wonderdraft version");
+  const form = el(
+    "form",
+    { className: "version-form" },
+    el("span", { className: "muted", textContent: " Or enter it: " }),
+    input,
+    el("button", { type: "submit", textContent: "Save", className: "small" }),
+  );
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (input.value.trim()) void run("set_version", { version: input.value });
+  });
+  line.append(form);
+}
+
+function confirmForce(row: Row, version: string): void {
+  const dialog = $<HTMLDialogElement>("force-dialog");
+  $("force-text").textContent =
+    `This turns on ${row.name} for Wonderdraft ${version}, which it hasn't declared support for. ` +
+    "It may break or misbehave. It turns itself off at the next Wonderdraft update.";
+  const yes = $<HTMLButtonElement>("force-yes");
+  const no = $<HTMLButtonElement>("force-no");
+  const close = () => dialog.close();
+  yes.onclick = () => {
+    close();
+    void turnOn("force", { id: row.id });
+  };
+  no.onclick = close;
+  dialog.showModal();
+}
+
+function confirmRemove(row: Row): void {
+  const dialog = $<HTMLDialogElement>("remove-dialog");
+  $("remove-title").textContent = `Remove ${row.name}?`;
+  const withData = $<HTMLInputElement>("remove-data");
+  withData.checked = false;
+  const yes = $<HTMLButtonElement>("remove-yes");
+  const close = () => dialog.close();
+  yes.onclick = () => {
+    close();
+    void run("remove_mod", { id: row.id, withData: withData.checked });
+  };
+  $<HTMLButtonElement>("remove-no").onclick = close;
+  dialog.showModal();
+}
+
+/** What the loader did with the mod at the last start, in words. */
+function lastStartText(outcome: string | null): string {
+  if (!outcome) return "Not loaded yet";
+  if (outcome === "started") return "Loaded";
+  if (outcome === "forced") return "Loaded (forced)";
+  const [kind, ...rest] = outcome.split(": ");
+  const why = rest.join(": ");
+  if (kind === "skipped") return `Not loaded: ${why}`;
+  if (kind === "failed") return `Failed to load: ${why}`;
+  return outcome;
+}
+
+/** Repo and Docs buttons for a mod, when it names them. */
+function linkButtons(row: Row): HTMLElement | null {
+  if (!row.repo && !row.docs) return null;
+  const links = el("div", { className: "detail-links" });
+  if (row.repo) {
+    const repo = row.repo;
+    const b = button("Repo", () => void invoke("open_repo", { repo }).catch((e) => say(String(e), "error")), "quiet");
+    b.title = `Opens github.com/${repo} in your browser`;
+    links.append(b);
+  }
+  if (row.docs) {
+    const url = row.docs;
+    const b = button("Docs", () => void invoke("open_docs", { url }).catch((e) => say(String(e), "error")), "quiet");
+    b.title = `Opens ${hostOf(url)} in your browser`;
+    links.append(b);
+  }
+  return links;
+}
+
+let lastOverview: Overview | null = null;
+let selectedId: string | null = null;
+let searchText = "";
+/** Offers from the last `check_updates`, by mod id. */
+let updates = new Map<string, UpdateInfo>();
+
+const SOURCE_TEXT: Record<Row["source_label"], string> = {
+  listed: "Listed: first version reviewed",
+  link: "Not on the list",
+  local: "Local ZIP or unknown source",
+};
+
+function statusChip(row: Row): HTMLElement {
+  return el("span", { className: `chip status ${row.status}`, textContent: row.status_text });
+}
+
+/** The offer for this row, if it still matches the installed version. */
+function updateFor(row: Row): UpdateInfo | null {
+  const offer = updates.get(row.id);
+  return offer && offer.installed === row.version ? offer : null;
+}
+
+function updateText(offer: UpdateInfo): string {
+  return offer.kind === "newer" ? "Update available" : "Different version available";
+}
+
+function drawRows(o: Overview): void {
+  const list = $("rows");
+  list.replaceChildren();
+  const needle = searchText.trim().toLowerCase();
+  const shown = o.rows.filter((r) => r.name.toLowerCase().includes(needle));
+  if (!o.rows.some((r) => r.id === selectedId)) selectedId = null;
+  if (!shown.some((r) => r.id === selectedId)) selectedId = shown[0]?.id ?? null;
+
+  for (const row of shown) {
+    const toggle = el("input", {
+      type: "checkbox",
+      checked: row.enabled,
+      disabled: row.status === "broken" && !row.enabled,
+      title: row.enabled ? "On: click to switch it off" : "Off: click to switch it on",
+    });
+    toggle.setAttribute("aria-label", `${row.name} on`);
+    toggle.addEventListener("click", (event) => event.stopPropagation());
+    // A blocked row's toggle stays clickable so the backend's refusal, with
+    // the reason, is shown.
+    toggle.addEventListener("change", () =>
+      toggle.checked ? void turnOn("set_enabled", { id: row.id, on: true }) : void run("set_enabled", { id: row.id, on: false }),
+    );
+
+    const meta = el("div", { className: "row-meta" }, el("span", { className: "mono muted", textContent: row.version ?? "–" }));
+    if (row.source_label !== "local") {
+      meta.append(el("span", { className: "tag", textContent: SOURCE_TEXT[row.source_label] }));
+    }
+    const offer = updateFor(row);
+    if (offer) meta.append(el("span", { className: "chip status update", textContent: updateText(offer) }));
+
+    const item = el(
+      "div",
+      { className: `mod-row${row.enabled ? "" : " is-off"}${row.id === selectedId ? " selected" : ""}`, tabIndex: 0 },
+      modIcon(row, "small"),
+      el(
+        "div",
+        { className: "mod-main" },
+        el("div", { className: "name", textContent: row.name }),
+        meta,
+      ),
+      statusChip(row),
+      el("span", { className: "toggle" }, toggle),
+    );
+    const select = () => {
+      selectedId = row.id;
+      drawRows(o);
+    };
+    item.addEventListener("click", select);
+    item.addEventListener("keydown", (event) => {
+      if (event.target === item && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        select();
+      }
+    });
+    list.append(item);
+  }
+  const installed = o.rows.length;
+  $("mod-count").textContent = `${installed} installed · ${o.rows.filter((r) => r.enabled).length} enabled`;
+  $("rows-hint").textContent =
+    o.rows.length === 0
+      ? `No mods yet. Put each mod in its own folder in ${o.state_dir}\\mods.`
+      : shown.length === 0
+        ? "No mod matches the search."
+        : "";
+  drawDetails(o, o.rows.find((r) => r.id === selectedId) ?? null);
+}
+
+function detailLine(label: string, value: string): HTMLElement {
+  return el(
+    "div",
+    { className: "detail-line" },
+    el("span", { className: "mono muted", textContent: label }),
+    el("span", { className: "mono", textContent: value }),
+  );
+}
+
+function drawDetails(o: Overview, row: Row | null): void {
+  const pane = $("details");
+  pane.replaceChildren();
+  if (!row) {
+    pane.append(el("p", { className: "muted", textContent: "Select a mod to see its details." }));
+    return;
+  }
+  pane.append(
+    el("div", { className: "detail-title" }, modIcon(row, "large"), el("h3", { textContent: row.name })),
+    statusChip(row),
+    detailLine("Version", row.version ?? "–"),
+    detailLine("Supports", row.supports.join(", ") || "–"),
+    detailLine("Last Wonderdraft start", lastStartText(row.last_start)),
+    detailLine("Source", SOURCE_TEXT[row.source_label]),
+  );
+  if (row.icon_problem) pane.append(detailLine("Icon", `${row.icon_problem} (the mod runs without one)`));
+  const links = linkButtons(row);
+  if (links) pane.append(links);
+  if (row.blocked) {
+    pane.append(
+      el("div", { className: "message error", textContent: `Removed from the community list: ${row.blocked}` }),
+    );
+  }
+  if (row.problem) pane.append(el("div", { className: "message error", textContent: row.problem }));
+  const offer = updateFor(row);
+  if (offer) {
+    pane.append(
+      el("span", { className: "chip status update", textContent: `${updateText(offer)}: ${offer.available}` }),
+      button("Update", () => updateMod(row)),
+    );
+  }
+  if (row.can_force && o.version) {
+    const version = o.version;
+    pane.append(button("Force", () => confirmForce(row, version), "warn"));
+  }
+  if (row.forced_for) {
+    pane.append(button("Unforce", () => run("unforce", { id: row.id })));
+  }
+  pane.append(el("div", { className: "detail-remove" }, button("Remove…", () => confirmRemove(row), "quiet")));
+}
+
+function loaderUpdateText(o: Overview): string {
+  const had = o.installed_loader_version;
+  const has = o.loader_version;
+  if (!o.loader_older) {
+    return `a newer Cartouche's loader is installed${had ? ` (${had})` : ""}. Update Loader puts this version's back.`;
+  }
+  if (had && has && had !== has) return `update ready (${had} → ${has}). It installs itself once Wonderdraft is closed.`;
+  return "update ready. It installs itself once Wonderdraft is closed.";
+}
+
+function drawChip(o: Overview): void {
+  const chip = $("loader-chip");
+  let text: string;
+  let kind: string;
+  if (!o.install_dir) {
+    text = "Wonderdraft folder not chosen";
+    kind = "unknown";
+  } else if (o.loader.kind === "ours" && !o.loader_current) {
+    text = "Loader update available";
+    kind = "update";
+  } else if (o.loader.kind === "ours") {
+    text = "Loader installed";
+    kind = "planned";
+  } else if (o.loader.kind === "absent") {
+    text = "Loader not installed";
+    kind = "unsupported";
+  } else {
+    text = "Another loader is present";
+    kind = "broken";
+  }
+  chip.className = `chip status ${kind}`;
+  chip.textContent = text;
+}
+
+function drawLastRun(o: Overview): void {
+  const p = $("last-run");
+  p.textContent = o.last_run
+    ? `Last start: ${new Date(o.last_run.time * 1000).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" })}`
+    : "Last start: none";
+}
+
+function draw(o: Overview): void {
+  lastOverview = o;
+  currentVersion = o.version;
+  drawChip(o);
+  drawDir(o);
+  drawLoader(o);
+  drawVersion(o);
+  drawRows(o);
+  drawLastRun(o);
+  $("about-version").textContent =
+    `Version ${pkg.version}` + (o.version ? ` · Wonderdraft ${o.version}` : "");
+}
+
+/** Asks every recorded source for its latest version. On start it stays
+ * quiet; on demand it says what it found. */
+async function checkUpdates(manual = false): Promise<void> {
+  const check = $<HTMLButtonElement>("check-updates");
+  check.disabled = true;
+  try {
+    const offers = await invoke<UpdateInfo[]>("check_updates");
+    updates = new Map(offers.map((u) => [u.id, u]));
+    if (lastOverview) drawRows(lastOverview);
+    if (manual) {
+      say(
+        offers.length === 0
+          ? "No updates found."
+          : offers.length === 1
+            ? "1 mod has an update available."
+            : `${offers.length} mods have updates available.`,
+        "notice",
+      );
+    }
+  } catch (e) {
+    if (manual) say(String(e), "error");
+  } finally {
+    check.disabled = false;
+  }
+}
+
+type AppUpdate = { current: string; available: string | null };
+
+/** Asks whether a newer Cartouche is released. It only tells: the button
+ * opens the release page, and nothing is downloaded. On start it stays quiet
+ * unless it finds one; on demand it says what it found. */
+async function checkAppUpdate(manual = false): Promise<void> {
+  const check = $<HTMLButtonElement>("check-app-update");
+  const status = $("app-update-status");
+  check.disabled = true;
+  try {
+    const found = await invoke<AppUpdate>("check_app_update");
+    const notice = $<HTMLButtonElement>("app-update");
+    notice.hidden = !found.available;
+    if (found.available) {
+      const version = found.available;
+      notice.textContent = `Cartouche ${version} is available`;
+      notice.onclick = () =>
+        void invoke("open_release", { version }).catch((e) => say(String(e), "error"));
+      status.textContent = `Cartouche ${version} is available (you have ${found.current}).`;
+    } else {
+      status.textContent = `You have the latest version (${found.current}).`;
+    }
+    if (manual) say(status.textContent, "notice");
+  } catch (e) {
+    status.textContent = "Could not check for updates.";
+    if (manual) say(`Could not check for updates: ${String(e)}`, "error");
+  } finally {
+    check.disabled = false;
+  }
+}
+
+function dialogOpen(): boolean {
+  return [
+    modDialog,
+    noticeDialog,
+    $<HTMLDialogElement>("force-dialog"),
+    $<HTMLDialogElement>("terms-dialog"),
+    $<HTMLDialogElement>("remove-dialog"),
+  ].some(
+    (d) => d.open,
+  );
+}
+
+/** Redraws from a fresh overview, unless a command or dialog is in the way.
+ * The list refresh at start can finish after the first overview. */
+async function refreshOverview(): Promise<void> {
+  if (busy || dialogOpen()) return;
+  try {
+    const o = await invoke<Overview>("overview");
+    if (busy) return;
+    draw(o);
+    if (o.notice) say(o.notice, "notice");
+  } catch (e) {
+    say(String(e), "error");
+  }
+}
+
+const browse = bindBrowse(
+  {
+    install: installListed,
+    installedIds: () => new Set(lastOverview?.rows.map((r) => r.id) ?? []),
+    afterBrowse: refreshOverview,
+    say,
+  },
+  () => void showTerms(),
+);
+
+$("check-updates").addEventListener("click", () => void checkUpdates(true));
+$("check-app-update").addEventListener("click", () => void checkAppUpdate(true));
+$("app-version").textContent = `Cartouche v${pkg.version}`;
+$<HTMLInputElement>("mod-search").addEventListener("input", (event) => {
+  searchText = (event.target as HTMLInputElement).value;
+  if (lastOverview) drawRows(lastOverview);
+});
+const showDeveloper = bindDeveloperView();
+// Client-side only: Mods, Wonderdraft and About are views of the same overview;
+// Browse and Developer load their own data when shown.
+document.querySelectorAll<HTMLButtonElement>(".nav-item[data-view]").forEach((nav) =>
+  nav.addEventListener("click", () => {
+    for (const other of document.querySelectorAll<HTMLButtonElement>(".nav-item[data-view]")) {
+      const on = other === nav;
+      other.classList.toggle("selected", on);
+      if (on) other.setAttribute("aria-current", "page");
+      else other.removeAttribute("aria-current");
+      $(`view-${other.dataset.view}`).hidden = !on;
+    }
+    if (nav.dataset.view === "browse") void browse.load();
+    if (nav.dataset.view === "developer") showDeveloper();
+  }),
+);
+// Links go through one Rust command with a fixed allowlist of keys.
+document.querySelectorAll<HTMLButtonElement>("button[data-link]").forEach((link) =>
+  link.addEventListener("click", () =>
+    invoke("open_link", { key: link.dataset.link }).catch((e) => say(String(e), "error")),
+  ),
+);
+$("open-log").addEventListener("click", () => run("open_log"));
+$("open-mods").addEventListener("click", () => run("open_mods_folder"));
+// Pick up a new last_run.json when the owner comes back to the window.
+// Redraws only: a message on screen stays until the next action.
+window.addEventListener("focus", async () => {
+  if (busy || dialogOpen()) return;
+  try {
+    draw(await invoke<Overview>("overview"));
+  } catch (e) {
+    say(String(e), "error");
+  }
+});
+void run("overview").then(async () => {
+  void checkAppUpdate();
+  await checkUpdates();
+  await refreshOverview();
+});

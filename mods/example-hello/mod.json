@@ -1,0 +1,9 @@
+{
+  "app": "wonderdraft",
+  "id": "example-hello",
+  "name": "Example: hello",
+  "version": "0.1.0",
+  "entry": "main.gd",
+  "icon": "icon.png",
+  "supported_wonderdraft": ["1.1.8.2"]
+}

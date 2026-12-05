@@ -1,0 +1,47 @@
+[package]
+name = "cartouche-manager"
+version = "1.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Window of Cartouche, an unofficial mod manager for Wonderdraft"
+
+[[bin]]
+name = "cartouche-manager"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# No updater, no shell or http plugin: the window reads and writes local files only.
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+cartouche-core = { path = "../../crates/cartouche-core", features = ["net"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls"] }
+tempfile = "3"
+# Removed mods go to the Recycle Bin (MIT).
+trash = "5"
+# Mod icons reach the window as data: URLs (the version already locked).
+base64 = "0.21"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "time"] }
+# Builds mod ZIPs for the install tests (the version core already uses).
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[features]
+# `tauri build` turns this on: the UI is embedded instead of served by Vite.
+custom-protocol = ["tauri/custom-protocol"]

@@ -1,0 +1,2793 @@
+//! The manager window's commands (spec §10). Each returns the whole
+//! `Overview` the window draws, or the reason it refused as plain text.
+//!
+//! Every command that changes `settings.json` rewrites `plan.json` before it
+//! returns, by the CLI's rule (`cartouche`, `replan_after_change`): for the
+//! current executable's fingerprint, or, when none can be taken, as an empty
+//! plan no install matches (sizes -2), so a stale plan never starts a mod the
+//! owner switched off. Verified by the unit tests below, on temporary
+//! folders; the window itself was checked by hand (task 8 report).
+
+use crate::elevate::{self, ElevateError};
+use crate::listing::{self, ListBase, Refresh};
+use crate::packages::{self, ReleaseInfo, Staged};
+use cartouche_core::fingerprint::{self, Fingerprint, Stamp};
+use cartouche_core::install::{
+    self, InstallError, InstallOpts, OverrideState, OverrideWritten, Target,
+};
+use cartouche_core::last_run::{self, LastRun};
+use cartouche_core::listing::{self as core_listing, ModSource, Newer};
+use cartouche_core::plan::{self, ModRow, Plan, RowStatus};
+use cartouche_core::remove;
+use cartouche_core::running;
+use cartouche_core::settings::Settings;
+use cartouche_core::state::StateDir;
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+type WriteOverride = dyn Fn(&Path, &StateDir, &dyn Fn() -> bool) -> Result<OverrideWritten, InstallError>
+    + Send
+    + Sync;
+type Uninstall = dyn Fn(&Path, &StateDir) -> Result<String, InstallError> + Send + Sync;
+type Elevate = dyn Fn(&[String]) -> Result<i32, ElevateError> + Send + Sync;
+type Opener = dyn Fn(&Path) -> Result<(), String> + Send + Sync;
+/// Moves a folder to the Recycle Bin (`trash::delete` in the app).
+type Discard = dyn Fn(&Path) -> Result<(), String> + Send + Sync;
+/// Reads a source's latest release manifest (`packages::latest_release`).
+pub type FetchLatest = dyn Fn(&ModSource) -> Result<ReleaseInfo, String> + Send + Sync;
+
+/// What the commands work on. Everything that touches the machine outside
+/// the state folder is injected, so the tests never do.
+pub struct Ctx {
+    pub state: StateDir,
+    /// `CARTOUCHE_EXE`: the executable the fingerprint is taken from, for a stock
+    /// Godot project (the fixture), as `cartouche --exe`.
+    pub exe_override: Option<PathBuf>,
+    /// Offered on first run: `C:\Program Files\Wonderdraft` when
+    /// `Wonderdraft.exe` is there (file names only).
+    pub default_dir: Option<PathBuf>,
+    pub running: Box<dyn Fn() -> bool + Send + Sync>,
+    pub write_override: Box<WriteOverride>,
+    pub uninstall: Box<Uninstall>,
+    /// `elevate::run_elevated` in the app.
+    pub elevate: Box<Elevate>,
+    pub open: Box<Opener>,
+    /// Removes a mod's folders (`remove_mod`).
+    pub discard: Box<Discard>,
+    /// Where the community list is read from (`listing::list_base`).
+    pub list_base: ListBase,
+    /// Shared so the window can read releases without holding the context.
+    pub latest: Arc<FetchLatest>,
+    /// Where `latest.json` is read from (`app_update::update_base`).
+    pub update_base: ListBase,
+    /// The loader copy (its text's version) the overview failed to replace
+    /// this session: said once, then not retried until Update Loader.
+    pub refresh_failed: std::sync::Mutex<Option<String>>,
+}
+
+/// What `override.cfg` in the install folder is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum LoaderState {
+    Absent,
+    Ours,
+    Foreign { head: String },
+}
+
+/// One mod row (`plan::ModRow`, as the window shows it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Row {
+    pub id: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub supports: Vec<String>,
+    pub enabled: bool,
+    /// planned | forced | off | unsupported | unknown-version | broken
+    pub status: String,
+    pub status_text: String,
+    pub can_force: bool,
+    pub forced_for: Option<String>,
+    pub problem: Option<String>,
+    /// The loader's outcome for this mod at the last start.
+    pub last_start: Option<String>,
+    /// `listed` | `link` | `local`: where it was installed from.
+    pub source_label: String,
+    /// The community list removed it: the reason. It can't be switched on.
+    pub blocked: Option<String>,
+    /// Its GitHub `owner/name`: where it was installed from, else its
+    /// `mod.json` `repo`.
+    pub repo: Option<String>,
+    /// Its `mod.json` `docs` page (`https://`, checked when the mod loads).
+    pub docs: Option<String>,
+    /// Its `mod.json` icon as a `data:image/png;base64,` URL.
+    pub icon: Option<String>,
+    /// Why its declared icon can't be shown; the mod runs without one.
+    pub icon_problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Overview {
+    pub state_dir: String,
+    pub install_dir: Option<String>,
+    /// Offered when no install folder is chosen yet.
+    pub default_install_dir: Option<String>,
+    /// `Wonderdraft` or `Godot project`.
+    pub target: Option<String>,
+    pub loader: LoaderState,
+    /// The state folder's loader copy is this build's. Meaningful when
+    /// `loader` is `Ours`: false means an older (or other) Cartouche
+    /// installed it, and Install replaces it.
+    pub loader_current: bool,
+    /// Not current, and older than this build's (or unversioned): the
+    /// overview replaces it once Wonderdraft is closed. False for a newer
+    /// build's copy, which is left alone.
+    pub loader_older: bool,
+    /// `LOADER_VERSION` of the installed copy, and of this build's loader.
+    pub installed_loader_version: Option<String>,
+    pub loader_version: Option<String>,
+    /// Why install would refuse (spec §7's text), or why the folder is not a target.
+    pub refusal: Option<String>,
+    /// A fingerprint could be taken.
+    pub exe_known: bool,
+    pub version: Option<String>,
+    /// The last start saw a different executable fingerprint.
+    pub version_changed: bool,
+    pub rows: Vec<Row>,
+    pub last_run: Option<LastRun>,
+    /// What the last install or uninstall did.
+    pub notice: Option<String>,
+    /// `set_enabled` (or `force`) changed nothing: show the first-use notice,
+    /// then `accept_notice` and ask again.
+    pub needs_notice: bool,
+}
+
+pub type Answer = Result<Overview, String>;
+
+/// Wonderdraft's folder is unchanged; the loader copy (install) or the copy
+/// of a hand-edited override.cfg (uninstall) may already be written.
+pub(crate) const DECLINED: &str =
+    "Administrator permission was declined; Wonderdraft's folder was not \
+     changed (Cartouche's own files in your profile may have been updated).";
+
+impl Ctx {
+    /// The real machine: `CARTOUCHE_STATE_DIR` or the profile's state folder,
+    /// `CARTOUCHE_EXE` (absolute only), `tasklist`, `override.cfg` writes, UAC, Explorer.
+    pub fn from_env() -> Result<Ctx, String> {
+        let state = StateDir::resolve().map_err(|e| e.to_string())?;
+        let exe_override = std::env::var_os("CARTOUCHE_EXE")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute());
+        let program_files = PathBuf::from(r"C:\Program Files\Wonderdraft");
+        let default_dir = program_files
+            .join("Wonderdraft.exe")
+            .is_file()
+            .then_some(program_files);
+        Ok(Ctx {
+            state,
+            exe_override,
+            default_dir,
+            running: Box::new(running::wonderdraft_running),
+            write_override: Box::new(|d: &Path, s: &StateDir, r: &dyn Fn() -> bool| {
+                install::write_override_only(d, s, r)
+            }),
+            uninstall: Box::new(|d: &Path, s: &StateDir| install::uninstall(d, s, true)),
+            elevate: Box::new(elevate::run_elevated),
+            open: Box::new(explore),
+            discard: Box::new(recycle),
+            list_base: listing::list_base(),
+            latest: Arc::new(packages::latest_release),
+            update_base: cartouche_core::app_update::update_base(),
+            refresh_failed: Default::default(),
+        })
+    }
+}
+
+/// `ShellExecuteW` with the `open` verb: the default browser gets the
+/// address as one string, with no command line to parse.
+#[cfg(windows)]
+fn open_url(url: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let url = cartouche_core::net::https_url(url)?;
+    let wide = |s: &str| -> Vec<u16> {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let (verb, file) = (wide("open"), wide(url.as_str()));
+    // SAFETY: both strings are NUL-terminated and outlive the call; the
+    // other pointers may be null.
+    let code = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    // Values above 32 mean success (ShellExecuteW's documented contract).
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(format!("Cannot open {url} (Windows error {code})."))
+    }
+}
+
+#[cfg(not(windows))]
+fn open_url(url: &str) -> Result<(), String> {
+    Err(format!(
+        "Cannot open {url}: the manager runs on Windows only."
+    ))
+}
+
+/// Moves a file or folder to the Recycle Bin.
+fn recycle(path: &Path) -> Result<(), String> {
+    trash::delete(path).map_err(|e| e.to_string())
+}
+
+/// Opens a file or folder with Explorer (its default app for a file), or an
+/// `https://` address in the default browser. Addresses never go through
+/// `explorer.exe`, which splits its command line at commas: a mod's `docs`
+/// address is the author's text.
+fn explore(path: &Path) -> Result<(), String> {
+    let text = path.to_string_lossy();
+    if text.starts_with("https://") {
+        return open_url(&text);
+    }
+    std::process::Command::new("explorer")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Cannot start Explorer: {e}"))
+}
+
+fn text(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn load(ctx: &Ctx) -> Result<Settings, String> {
+    Settings::load(&ctx.state).map_err(text)
+}
+
+/// A mod id names one folder under `mods/`: no separators, no `.`/`..`.
+fn check_id(id: &str) -> Result<(), String> {
+    if id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\', ':']) {
+        return Err(format!("{id:?} is not a mod id."));
+    }
+    Ok(())
+}
+
+fn need_mod_folder(ctx: &Ctx, id: &str) -> Result<(), String> {
+    let dir = ctx.state.mods().join(id);
+    if dir.is_dir() {
+        Ok(())
+    } else {
+        Err(format!("There is no mod folder {}.", dir.display()))
+    }
+}
+
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// `CARTOUCHE_EXE`, else the stored executable, else the Wonderdraft executable
+/// in the stored install folder (the CLI's `known_exe`).
+fn known_exe(ctx: &Ctx, settings: &Settings) -> Option<PathBuf> {
+    if let Some(exe) = &ctx.exe_override {
+        return Some(exe.clone());
+    }
+    if let Some(exe) = &settings.exe_path {
+        return Some(exe.clone());
+    }
+    match settings
+        .install_dir
+        .as_deref()
+        .map(install::describe_target)
+    {
+        Some(Ok(Target::Wonderdraft { exe })) => Some(exe),
+        _ => None,
+    }
+}
+
+fn current_fingerprint(ctx: &Ctx, settings: &Settings) -> Option<Fingerprint> {
+    known_exe(ctx, settings).and_then(|exe| fingerprint::of(&exe).ok())
+}
+
+fn need_fingerprint(ctx: &Ctx, settings: &Settings) -> Result<Fingerprint, String> {
+    match known_exe(ctx, settings) {
+        None => Err(
+            "No Wonderdraft executable is known yet: choose the Wonderdraft folder first.".into(),
+        ),
+        Some(exe) => {
+            fingerprint::of(&exe).map_err(|e| format!("Cannot read {}: {e}", exe.display()))
+        }
+    }
+}
+
+/// A fingerprint no install has (the CLI's `no_fingerprint`).
+fn no_fingerprint() -> Fingerprint {
+    let none = Stamp {
+        name: String::new(),
+        size: -2,
+        mtime: -2,
+    };
+    Fingerprint {
+        exe: none.clone(),
+        pck: none,
+    }
+}
+
+/// Rewrites `plan.json` for the current fingerprint, or as an empty plan
+/// that starts nothing when no fingerprint can be taken or the plan cannot be
+/// built. Errs only if `plan.json` cannot be written at all.
+///
+/// First switches off every mod the cached blocklist blocks (spec §10) and
+/// saves that, so a lost cache or a lifted block never turns it back on.
+fn replan(ctx: &Ctx, settings: &Settings) -> Result<(), String> {
+    let mut settings = settings.clone();
+    if switch_off_blocked(ctx, &mut settings) {
+        settings.save(&ctx.state).map_err(text)?;
+    }
+    let settings = &settings;
+    if let Some(fp) = current_fingerprint(ctx, settings) {
+        if let Ok(plan) = plan::build(&ctx.state, settings, &fp) {
+            return plan::write(&ctx.state, &plan).map_err(text);
+        }
+    }
+    let empty = Plan {
+        format: 1,
+        made_by: format!("cartouche-manager {}", env!("CARGO_PKG_VERSION")),
+        fingerprint: no_fingerprint(),
+        wonderdraft_version: None,
+        mods: Vec::new(),
+    };
+    plan::write(&ctx.state, &empty).map_err(text)
+}
+
+/// Switches off every mod the cached blocklist blocks (`plan::switch_off_blocked`).
+/// True when anything changed. A mods folder that can't be read changes
+/// nothing (plan building reports it).
+fn switch_off_blocked(ctx: &Ctx, settings: &mut Settings) -> bool {
+    let before = settings.clone();
+    if plan::switch_off_blocked(&ctx.state, settings).is_err() {
+        *settings = before;
+        return false;
+    }
+    *settings != before
+}
+
+/// Save the settings, rewrite the plan, return the new overview.
+fn commit(ctx: &Ctx, settings: &Settings) -> Answer {
+    settings.save(&ctx.state).map_err(text)?;
+    replan(ctx, settings)?;
+    overview(ctx)
+}
+
+/// Adds `notice`, keeping any notice the overview already carries.
+fn with_notice(mut o: Overview, notice: String) -> Overview {
+    o.notice = Some(match o.notice.take() {
+        Some(earlier) => format!("{notice} {earlier}"),
+        None => notice,
+    });
+    o
+}
+
+pub fn overview(ctx: &Ctx) -> Answer {
+    let mut settings = load(ctx)?;
+    let mut refusal = None;
+    let mut target = None;
+    let mut loader = LoaderState::Absent;
+    if let Some(dir) = &settings.install_dir {
+        match install::describe_target(dir) {
+            Ok(Target::Wonderdraft { .. }) => target = Some("Wonderdraft".to_string()),
+            Ok(Target::GodotProject { .. }) => target = Some("Godot project".to_string()),
+            Err(e) => refusal = Some(e.to_string()),
+        }
+        match install::read_override(dir) {
+            Ok(OverrideState::Absent) => {}
+            Ok(OverrideState::Ours) => loader = LoaderState::Ours,
+            Ok(OverrideState::Foreign { head }) => {
+                refusal = Some(
+                    InstallError::Foreign {
+                        path: dir.clone(),
+                        head: head.clone(),
+                    }
+                    .to_string(),
+                );
+                loader = LoaderState::Foreign { head };
+            }
+            Err(e) => refusal = Some(format!("Cannot read override.cfg: {e}")),
+        }
+    }
+    let fp = current_fingerprint(ctx, &settings);
+    // A failed write here must not stop the window drawing: say so instead.
+    let mut notice = refresh_loader(ctx, &settings, &loader);
+    if switch_off_blocked(ctx, &mut settings) {
+        let failed: Vec<String> = [
+            settings.save(&ctx.state).map_err(text),
+            replan(ctx, &settings),
+        ]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+        if !failed.is_empty() {
+            notice = join_notice(
+                notice,
+                format!(
+                    "Could not switch off a mod the community list removed: {}",
+                    failed.join("; ")
+                ),
+            );
+        }
+    }
+    if let Some(fp) = &fp {
+        if settings.detect_version(&ctx.state, fp) {
+            let failed: Vec<String> = [
+                replan(ctx, &settings),
+                settings.save(&ctx.state).map_err(text),
+            ]
+            .into_iter()
+            .filter_map(Result::err)
+            .collect();
+            if !failed.is_empty() {
+                notice = join_notice(
+                    notice,
+                    format!(
+                        "Detected Wonderdraft's version, but could not save it: {}",
+                        failed.join("; ")
+                    ),
+                );
+            }
+        }
+    }
+    let version = fp
+        .as_ref()
+        .and_then(|fp| settings.version_for(fp))
+        .map(str::to_string);
+    let last = last_run::read(&ctx.state);
+    let version_changed = matches!(
+        (last.as_ref().and_then(|l| l.fingerprint.as_ref()), &fp),
+        (Some(seen), Some(now)) if !seen.same_install(now)
+    );
+    let none = no_fingerprint();
+    let scanned = plan::scan(&ctx.state, &settings, fp.as_ref().unwrap_or(&none))
+        .map_err(|e| format!("Cannot read the mods folder: {e}"))?;
+    let rows = scanned
+        .iter()
+        .map(|r| row(r, &settings, last.as_ref(), &ctx.state.mods()))
+        .collect();
+    Ok(Overview {
+        state_dir: ctx.state.root().display().to_string(),
+        install_dir: settings
+            .install_dir
+            .as_ref()
+            .map(|d| d.display().to_string()),
+        default_install_dir: match settings.install_dir {
+            Some(_) => None,
+            None => ctx.default_dir.as_ref().map(|d| d.display().to_string()),
+        },
+        target,
+        loader,
+        loader_current: install::loader_is_current(&ctx.state),
+        loader_older: loader_is_older(&ctx.state),
+        installed_loader_version: install::installed_loader_version(&ctx.state),
+        loader_version: install::loader_version(),
+        refusal,
+        exe_known: fp.is_some(),
+        version,
+        version_changed,
+        rows,
+        last_run: last,
+        notice,
+        needs_notice: false,
+    })
+}
+
+/// An older Cartouche's loader copy is replaced with this build's once
+/// Wonderdraft is closed: the copy lives in the state folder, so this needs
+/// no administrator rights, and `override.cfg` is left as it is. Only an
+/// older copy (by `LOADER_VERSION`; a copy without one counts as older): a
+/// newer build's copy stays. A failure is said once and not retried this
+/// session; Update Loader tries again and reports.
+fn refresh_loader(ctx: &Ctx, settings: &Settings, loader: &LoaderState) -> Option<String> {
+    let dir = settings.install_dir.as_ref()?;
+    if *loader != LoaderState::Ours || install::loader_is_current(&ctx.state) {
+        return None;
+    }
+    let ours = install::loader_version()?;
+    let installed = install::installed_loader_version(&ctx.state);
+    let older = loader_is_older(&ctx.state);
+    let failed_before = ctx
+        .refresh_failed
+        .lock()
+        .is_ok_and(|f| f.is_some() && *f == installed);
+    if !older || failed_before || (ctx.running)() {
+        return None;
+    }
+    // Just checked: Wonderdraft is closed.
+    let closed = || false;
+    match install::prepare(dir, &ctx.state, &InstallOpts { running: &closed }) {
+        Ok(p) if p.loader_changed => Some(format!(
+            "Loader updated to {ours}. It runs the next time Wonderdraft starts."
+        )),
+        Ok(_) => None,
+        Err(e) => {
+            if let Ok(mut f) = ctx.refresh_failed.lock() {
+                *f = Some(installed.unwrap_or_default());
+            }
+            Some(format!("Could not update the loader: {e}"))
+        }
+    }
+}
+
+/// The state folder's loader copy differs from this build's and is not
+/// newer by `LOADER_VERSION`: older, the same version from another build
+/// (development), or without a version. A newer build's copy is left alone.
+fn loader_is_older(state: &StateDir) -> bool {
+    let Some(ours) = install::loader_version() else {
+        return false;
+    };
+    !install::loader_is_current(state)
+        && install::installed_loader_version(state)
+            .as_deref()
+            .is_none_or(|v| !cartouche_core::app_update::is_newer(&ours, v))
+}
+
+/// Two notices, as one.
+fn join_notice(first: Option<String>, then: String) -> Option<String> {
+    Some(match first {
+        Some(first) => format!("{first} {then}"),
+        None => then,
+    })
+}
+
+/// Is a newer Cartouche released? `current` is this build's version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppUpdate {
+    pub current: String,
+    pub available: Option<String>,
+}
+
+/// Reads `latest.json` from `base` (network: call without the context held).
+pub fn app_update(base: &ListBase) -> Result<AppUpdate, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    let found = cartouche_core::app_update::check(base, current)?;
+    Ok(AppUpdate {
+        current: current.to_string(),
+        available: found.map(|a| a.version),
+    })
+}
+
+/// Opens a release's page; the address is built from a checked version.
+pub fn open_release(ctx: &Ctx, version: &str) -> Result<(), String> {
+    if !cartouche_core::app_update::valid_version(version) {
+        return Err(format!("{version:?} is not a Cartouche version."));
+    }
+    let page = cartouche_core::app_update::release_page(version);
+    (ctx.open)(Path::new(&page))
+}
+
+fn row(r: &ModRow, settings: &Settings, last: Option<&LastRun>, mods_dir: &Path) -> Row {
+    let (status, status_text) = match &r.status {
+        RowStatus::Planned => ("planned", "on".to_string()),
+        RowStatus::Forced => (
+            "forced",
+            format!(
+                "on: forced for {}",
+                settings
+                    .forced
+                    .get(&r.id)
+                    .map(String::as_str)
+                    .unwrap_or("?")
+            ),
+        ),
+        RowStatus::Off => ("off", "off".to_string()),
+        RowStatus::Unsupported { version } => {
+            ("unsupported", format!("off: not declared for {version}"))
+        }
+        RowStatus::UnknownVersion => (
+            "unknown-version",
+            "off: Wonderdraft's version is unknown".to_string(),
+        ),
+        RowStatus::Broken => (
+            "broken",
+            format!(
+                "broken: {}",
+                r.problem.as_deref().unwrap_or("unknown problem")
+            ),
+        ),
+        RowStatus::Blocked { reason } => ("blocked", format!("blocked: {reason}")),
+    };
+    let manifest = r.manifest.as_ref();
+    let (icon, icon_problem) = icon_of(&r.id, manifest, mods_dir);
+    let blocked = match &r.status {
+        RowStatus::Blocked { reason } => Some(reason.clone()),
+        _ => None,
+    };
+    Row {
+        id: r.id.clone(),
+        name: manifest
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| r.id.clone()),
+        version: manifest.map(|m| m.version.clone()),
+        supports: manifest
+            .map(|m| m.supported_wonderdraft.clone())
+            .unwrap_or_default(),
+        // A blocked mod never starts, so it shows off whatever settings say.
+        enabled: r.enabled && blocked.is_none(),
+        status: status.to_string(),
+        status_text,
+        can_force: matches!(r.status, RowStatus::Unsupported { .. }),
+        forced_for: settings.forced.get(&r.id).cloned(),
+        problem: r.problem.clone(),
+        last_start: last
+            .and_then(|l| l.mods.iter().find(|m| m.id == r.id))
+            .map(|m| m.outcome.clone()),
+        source_label: match settings.sources.get(&r.id) {
+            Some(ModSource::Listed { .. }) => "listed",
+            Some(ModSource::Link { .. }) => "link",
+            None => "local",
+        }
+        .to_string(),
+        blocked,
+        repo: core_listing::source_repo(settings.sources.get(&r.id))
+            .or_else(|| manifest.and_then(|m| m.repo.clone())),
+        docs: manifest.and_then(|m| m.docs.clone()),
+        icon,
+        icon_problem,
+    }
+}
+
+/// A mod's icon as a data URL, or why it can't be shown. A broken mod has
+/// no manifest, so neither.
+fn icon_of(
+    id: &str,
+    manifest: Option<&cartouche_core::manifest::Manifest>,
+    mods_dir: &Path,
+) -> (Option<String>, Option<String>) {
+    use base64::Engine;
+    let Some(m) = manifest else {
+        return (None, None);
+    };
+    match cartouche_core::manifest::icon_bytes(&mods_dir.join(id), m) {
+        Ok(Some(bytes)) => (
+            Some(format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            )),
+            None,
+        ),
+        Ok(None) => (None, None),
+        Err(problem) => (None, Some(problem)),
+    }
+}
+
+/// Refuses a mod the community list blocks at its installed version.
+fn refuse_blocked(ctx: &Ctx, settings: &Settings, id: &str) -> Result<(), String> {
+    plan::refuse_blocked(&ctx.state, settings, id)
+}
+
+/// The overview, unchanged, asking for the first-use notice.
+fn ask_notice(ctx: &Ctx) -> Answer {
+    let mut o = overview(ctx)?;
+    o.needs_notice = true;
+    Ok(o)
+}
+
+/// Records that the owner accepted the first-use notice.
+pub fn accept_notice(ctx: &Ctx) -> Answer {
+    let mut settings = load(ctx)?;
+    settings.notice_accepted = true;
+    commit(ctx, &settings)
+}
+
+/// Rewrites the plan from the current settings and list cache (after a
+/// list refresh, so newly blocked mods drop out).
+pub fn replan_now(ctx: &Ctx) -> Result<(), String> {
+    replan(ctx, &load(ctx)?)
+}
+
+/// One community-list entry on the Browse tab. Versions come lazily from
+/// `browse_details`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BrowseEntry {
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub description: String,
+    pub repo: String,
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BrowseView {
+    pub entries: Vec<BrowseEntry>,
+    /// Why the list may be old or missing.
+    pub notice: Option<String>,
+}
+
+/// Browse after a list refresh (`listing::refresh`, run without the context
+/// held): replans, so newly blocked mods drop out, and lists this app's
+/// entries. An entry whose id or repo is malformed is left out.
+pub fn browse_with(ctx: &Ctx, refreshed: Refresh) -> Result<BrowseView, String> {
+    replan_now(ctx)?;
+    let entries = refreshed
+        .list
+        .as_ref()
+        .map(|list| {
+            core_listing::wonderdraft_entries(list)
+                .into_iter()
+                .filter(|e| check_id(&e.id).is_ok() && listing::valid_repo(&e.repo))
+                .map(|e| BrowseEntry {
+                    id: e.id.clone(),
+                    name: e.name.clone(),
+                    author: e.author.clone(),
+                    description: e.description.clone(),
+                    repo: e.repo.clone(),
+                    installed: ctx.state.mods().join(&e.id).is_dir(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(BrowseView {
+        entries,
+        notice: refreshed.notice,
+    })
+}
+
+/// A listed repo's latest version and supported Wonderdraft versions.
+pub fn browse_details(latest: &FetchLatest, repo: &str) -> Result<ReleaseInfo, String> {
+    if !listing::valid_repo(repo) {
+        return Err(format!("{repo:?} is not a GitHub owner/name."));
+    }
+    latest(&ModSource::Listed {
+        repo: repo.to_string(),
+    })
+}
+
+/// An installed mod whose source can say what its latest version is.
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    id: String,
+    installed: String,
+    source: ModSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UpdateInfo {
+    pub id: String,
+    pub installed: String,
+    pub available: String,
+    /// `newer` (dotted numbers, higher) | `different` (not comparable).
+    pub kind: String,
+}
+
+/// The update check's input: the candidates and the cached blocklist.
+#[derive(Debug, Clone)]
+pub struct Candidates {
+    mods: Vec<Candidate>,
+    blocklist: Option<core_listing::Blocklist>,
+}
+
+/// Every installed mod with a recorded source that has a release manifest
+/// (a listed repo, or a pasted manifest link; a ZIP link has none). A
+/// blocked mod is kept: a block on one version moves users to the next
+/// (spec §6), and `offers` drops a release that is itself blocked.
+pub fn update_candidates(ctx: &Ctx) -> Result<Candidates, String> {
+    let settings = load(ctx)?;
+    let none = no_fingerprint();
+    let fp = current_fingerprint(ctx, &settings).unwrap_or(none);
+    let rows = plan::scan(&ctx.state, &settings, &fp)
+        .map_err(|e| format!("Cannot read the mods folder: {e}"))?;
+    let mods = rows
+        .into_iter()
+        .filter_map(|r| {
+            let source = settings.sources.get(&r.id)?.clone();
+            if matches!(&source, ModSource::Link { url } if packages::is_zip_link(url)) {
+                return None;
+            }
+            Some(Candidate {
+                installed: r.manifest?.version,
+                id: r.id,
+                source,
+            })
+        })
+        .collect();
+    Ok(Candidates {
+        mods,
+        blocklist: core_listing::load_cache(&ctx.state).and_then(|c| c.blocklist),
+    })
+}
+
+/// The updates on offer: only a newer or a different (not comparable)
+/// version, never a downgrade, and never a version the blocklist blocks (a
+/// `"*"` block offers nothing). A source that can't be read offers nothing.
+/// Reads the network: call it without the context held.
+pub fn offers(candidates: Candidates, latest: &FetchLatest) -> Vec<UpdateInfo> {
+    let Candidates { mods, blocklist } = candidates;
+    mods.into_iter()
+        .filter_map(|c| {
+            let available = latest(&c.source).ok()?.version;
+            if blocklist.as_ref().is_some_and(|list| {
+                // A release not yet downloaded has no files to match.
+                core_listing::blocked_by(list, &c.id, Some(&c.source), &available, None).is_some()
+            }) {
+                return None;
+            }
+            let kind = match core_listing::compare_versions(&c.installed, &available) {
+                Newer::Yes => "newer",
+                Newer::Different => "different",
+                Newer::No => return None,
+            };
+            Some(UpdateInfo {
+                id: c.id,
+                installed: c.installed,
+                available,
+                kind: kind.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// What `prepare_mod` stages for an update: the mod's recorded source.
+pub fn update_source(ctx: &Ctx, id: &str) -> Result<packages::Source, String> {
+    check_id(id)?;
+    need_mod_folder(ctx, id)?;
+    match load(ctx)?.sources.get(id) {
+        Some(ModSource::Listed { repo }) => Ok(packages::Source::Listed(repo.clone())),
+        Some(ModSource::Link { url }) if !packages::is_zip_link(url) => {
+            Ok(packages::Source::Url(url.clone()))
+        }
+        // A ZIP link has no release manifest, so no sha256 or version to check.
+        Some(ModSource::Link { .. }) | None => Err(format!(
+            "{id} was installed from a local ZIP (or before Cartouche recorded sources), so \
+             there is nowhere to update it from. Install the new version from its ZIP or link."
+        )),
+    }
+}
+
+/// Opens `https://github.com/<repo>` in the default browser, only for a
+/// GitHub `owner/name`.
+pub fn open_repo(ctx: &Ctx, repo: &str) -> Result<(), String> {
+    if !listing::valid_repo(repo) {
+        return Err(format!("{repo:?} is not a GitHub owner/name."));
+    }
+    (ctx.open)(Path::new(&format!("https://github.com/{repo}")))
+}
+
+/// Opens a mod's documentation page: `https://` only, no credentials.
+pub fn open_docs(ctx: &Ctx, url: &str) -> Result<(), String> {
+    let url = cartouche_core::net::https_url(url)?;
+    (ctx.open)(Path::new(url.as_str()))
+}
+
+/// Removes an installed mod (to the Recycle Bin), and its `data` folder too
+/// when `with_data`; forgets it in settings and rewrites `plan.json`.
+pub fn remove_mod(ctx: &Ctx, id: &str, with_data: bool) -> Answer {
+    check_id(id)?;
+    if (ctx.running)() {
+        return Err("Close Wonderdraft before removing a mod.".into());
+    }
+    let mut settings = load(ctx)?;
+    let removed = remove::remove_mod(&ctx.state, &mut settings, id, with_data, &*ctx.discard)
+        .map_err(text)?;
+    let overview = commit(ctx, &settings)?;
+    let mut notice = format!("Removed {}: it is in the Recycle Bin.", removed.name);
+    if removed.data_removed {
+        notice.push_str(" Its saved data went with it.");
+    } else if let Some(why) = removed.data_error {
+        notice.push_str(&format!(" Its saved data stays: {why}"));
+    } else if removed.data_kept {
+        notice.push_str(&format!(
+            " Its saved data stays in {}.",
+            ctx.state.data().join(id).display()
+        ));
+    }
+    Ok(with_notice(overview, notice))
+}
+
+/// The executable to store for `target`: `CARTOUCHE_EXE` wins (as `--exe`),
+/// else Wonderdraft's own; a Godot project without `CARTOUCHE_EXE` keeps none.
+fn exe_for(ctx: &Ctx, target: &Target) -> Option<PathBuf> {
+    match (&ctx.exe_override, target) {
+        (Some(exe), _) => Some(absolute(exe)),
+        (None, Target::Wonderdraft { exe }) => Some(exe.clone()),
+        (None, Target::GodotProject { .. }) => None,
+    }
+}
+
+pub fn set_install_dir(ctx: &Ctx, path: &str) -> Answer {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err("Choose a folder.".into());
+    }
+    let dir = absolute(Path::new(path));
+    let target = install::describe_target(&dir).map_err(text)?;
+    let mut settings = load(ctx)?;
+    settings.install_dir = Some(dir);
+    settings.exe_path = exe_for(ctx, &target);
+    commit(ctx, &settings)
+}
+
+#[derive(Serialize)]
+pub struct DeveloperOverview {
+    pub preferences: cartouche_core::development::Preferences,
+    pub report: String,
+    pub has_logs: bool,
+}
+
+pub fn developer_overview(ctx: &Ctx) -> Result<DeveloperOverview, String> {
+    use cartouche_core::development::Preferences;
+    let preferences = Preferences::load(&ctx.state)?;
+    let run = preferences.run_state(&ctx.state);
+    let report = match run.as_ref().and_then(last_run::read) {
+        Some(last) => {
+            let version = last
+                .version_setting
+                .as_ref()
+                .map_or("unknown", |found| found.value.as_str());
+            let mut report = format!(
+                "Wonderdraft {version}\nTest plan: {}\n",
+                if last.plan_matched {
+                    "matched"
+                } else {
+                    "did not match"
+                }
+            );
+            for item in last.mods {
+                let outcome = match item.outcome.as_str() {
+                    "started" | "forced" => "Loaded (startup health unverified)",
+                    other => other,
+                };
+                report.push_str(&format!("{}: {outcome}\n", item.id));
+            }
+            report.push_str("Open test logs for engine and script output.");
+            report
+        }
+        None if run.is_some() => {
+            "Waiting for the development loader report. Open test logs if startup failed.".into()
+        }
+        None => "No development run yet.".into(),
+    };
+    Ok(DeveloperOverview {
+        preferences,
+        report,
+        has_logs: run.is_some(),
+    })
+}
+
+pub fn set_developer_options(
+    ctx: &Ctx,
+    project: Option<PathBuf>,
+    map: Option<PathBuf>,
+    include_other_mods: bool,
+) -> Result<DeveloperOverview, String> {
+    if project
+        .as_ref()
+        .is_some_and(|p| !p.is_absolute() || !p.is_dir())
+    {
+        return Err("Choose an existing local project folder.".into());
+    }
+    if map.as_ref().is_some_and(|p| {
+        !p.is_absolute()
+            || !p.is_file()
+            || p.extension()
+                .is_none_or(|ext| !ext.eq_ignore_ascii_case("wonderdraft_map"))
+    }) {
+        return Err("Choose an existing Wonderdraft map file.".into());
+    }
+    let mut preferences = cartouche_core::development::Preferences::load(&ctx.state)?;
+    preferences.project = project;
+    preferences.map = map;
+    preferences.include_other_mods = include_other_mods;
+    preferences.save(&ctx.state)?;
+    developer_overview(ctx)
+}
+
+pub fn run_developer(ctx: &Ctx) -> Result<DeveloperOverview, String> {
+    let mut preferences = cartouche_core::development::Preferences::load(&ctx.state)?;
+    if (ctx.running)() {
+        return Err("Close Wonderdraft before starting a development run.".into());
+    }
+    let mut settings = load(ctx)?;
+    let exe = known_exe(ctx, &settings).ok_or("Choose the Wonderdraft folder first.")?;
+    let dir = install_dir(&settings)?;
+    if !matches!(install::read_override(&dir), Ok(OverrideState::Ours)) {
+        return Err("Install Cartouche into Wonderdraft before starting a development run.".into());
+    }
+    let fingerprint = fingerprint::of(&exe).map_err(text)?;
+    settings.detect_version(&ctx.state, &fingerprint);
+    let prepared =
+        cartouche_core::development::prepare(&ctx.state, &preferences, &fingerprint, &settings)?;
+    let mut command = std::process::Command::new(&exe);
+    command
+        .current_dir(&dir)
+        .env("CARTOUCHE_STATE_DIR", ctx.state.root())
+        .env("CARTOUCHE_DEV_STATE_DIR", prepared.path())
+        .stdout(
+            std::fs::File::create(prepared.path().join("wonderdraft.stdout.txt")).map_err(text)?,
+        )
+        .stderr(
+            std::fs::File::create(prepared.path().join("wonderdraft.stderr.txt")).map_err(text)?,
+        );
+    if let Some(map) = &preferences.map {
+        let map_name = map.file_name().ok_or("The test map has no filename.")?;
+        let map_folder = prepared.path().join("map");
+        std::fs::create_dir(&map_folder).map_err(text)?;
+        let copy = map_folder.join(map_name);
+        std::fs::copy(map, &copy).map_err(text)?;
+        command.arg(copy);
+    }
+    // Save the run pointer before launch. A failed launch remains diagnosable.
+    let folder = prepared.keep();
+    preferences.last_run = folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string);
+    preferences.save(&ctx.state)?;
+    // Keep the newest runs only; the one just made is the newest. A failure
+    // here leaves old runs on disk and must not stop this run.
+    let _ =
+        cartouche_core::development::prune_runs(&ctx.state, cartouche_core::development::KEEP_RUNS);
+    command.spawn().map_err(text)?;
+    developer_overview(ctx)
+}
+
+pub fn open_developer_logs(ctx: &Ctx) -> Result<(), String> {
+    let preferences = cartouche_core::development::Preferences::load(&ctx.state)?;
+    let run = preferences
+        .run_state(&ctx.state)
+        .ok_or("No development run yet.")?;
+    (ctx.open)(run.root())
+}
+
+/// Installs a staged package and records its source (none for a local ZIP).
+/// An update keeps the mod's on/off setting and its data folder.
+pub fn install_mod(ctx: &Ctx, staged: Staged) -> Answer {
+    let mut settings = load(ctx)?;
+    let Staged { package, source } = staged;
+    let replacing = package.replacing;
+    if replacing && (ctx.running)() {
+        return Err(
+            "Close Wonderdraft before replacing an installed mod, then reopen the package.".into(),
+        );
+    }
+    let manifest = package.install(&ctx.state).map_err(text)?;
+    if !replacing {
+        settings.enabled.insert(manifest.id.clone(), false);
+        settings.forced.remove(&manifest.id);
+    }
+    match source {
+        Some(source) => settings.sources.insert(manifest.id.clone(), source),
+        None => settings.sources.remove(&manifest.id),
+    };
+    let overview = commit(ctx, &settings)?;
+    let notice = if replacing {
+        format!(
+            "Updated {} to version {}. Restart Wonderdraft to apply.",
+            manifest.name, manifest.version
+        )
+    } else {
+        format!("Installed {}. Turn it on when you're ready.", manifest.name)
+    };
+    Ok(with_notice(overview, notice))
+}
+
+pub fn set_enabled(ctx: &Ctx, id: &str, on: bool) -> Answer {
+    check_id(id)?;
+    if on {
+        need_mod_folder(ctx, id)?;
+    }
+    let mut settings = load(ctx)?;
+    if on {
+        refuse_blocked(ctx, &settings, id)?;
+        if core_listing::needs_notice(&settings, id) {
+            return ask_notice(ctx);
+        }
+    }
+    settings.enabled.insert(id.to_string(), on);
+    let overview = commit(ctx, &settings)?;
+    // On, but not in the plan: say why, rather than "applies next start".
+    let stays_off = overview
+        .rows
+        .iter()
+        .find(|r| r.id == id && on && !matches!(r.status.as_str(), "planned" | "forced"))
+        .map(|r| {
+            let force = if r.can_force {
+                " Use Force to try it anyway."
+            } else {
+                ""
+            };
+            format!("{} is on, but it stays {}.{force}", r.name, r.status_text)
+        });
+    Ok(match stays_off {
+        Some(notice) => with_notice(overview, notice),
+        None => overview,
+    })
+}
+
+/// The fallback when detection found nothing: names this install's version
+/// by hand, bound to the current fingerprint (`cartouche set-version`).
+pub fn set_version(ctx: &Ctx, version: &str) -> Answer {
+    let mut settings = load(ctx)?;
+    let fp = need_fingerprint(ctx, &settings)?;
+    settings.name_version(&fp, version)?;
+    commit(ctx, &settings)
+}
+
+/// Turns the mod on for this exact version only (spec §5); it clears itself
+/// when the version changes.
+pub fn force(ctx: &Ctx, id: &str) -> Answer {
+    check_id(id)?;
+    let mut settings = load(ctx)?;
+    let fp = need_fingerprint(ctx, &settings)?;
+    settings.detect_version(&ctx.state, &fp);
+    let Some(version) = settings.version_for(&fp).map(str::to_string) else {
+        return Err(
+            "Wonderdraft's version is unknown for this install, so there is no version to \
+             force for. Start Wonderdraft to detect its version, or enter it on the Version line."
+                .into(),
+        );
+    };
+    need_mod_folder(ctx, id)?;
+    refuse_blocked(ctx, &settings, id)?;
+    if core_listing::needs_notice(&settings, id) {
+        return ask_notice(ctx);
+    }
+    settings.forced.insert(id.to_string(), version);
+    settings.enabled.insert(id.to_string(), true);
+    commit(ctx, &settings)
+}
+
+pub fn unforce(ctx: &Ctx, id: &str) -> Answer {
+    check_id(id)?;
+    let mut settings = load(ctx)?;
+    settings.forced.remove(id);
+    commit(ctx, &settings)
+}
+
+fn install_dir(settings: &Settings) -> Result<PathBuf, String> {
+    settings
+        .install_dir
+        .clone()
+        .ok_or_else(|| "Choose the Wonderdraft folder first.".to_string())
+}
+
+/// Runs `cartouche args...` elevated; `Ok` only when it exited 0.
+fn elevated(ctx: &Ctx, args: Vec<String>) -> Result<(), String> {
+    match (ctx.elevate)(&args) {
+        Ok(0) => Ok(()),
+        Ok(code) => Err(format!(
+            "The administrator step failed (cartouche exit code {code}). To see why, run this from \
+             an administrator terminal: cartouche {}",
+            elevate::command_line(&args)
+        )),
+        Err(ElevateError::Cancelled) => Err(DECLINED.to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Install (spec §7), in two steps. First, unelevated and in-process: the
+/// target and running checks, the loader copy, `settings.json`
+/// and `plan.json` (state folder only). Then the `override.cfg` write,
+/// in-process; only if that needs administrator rights does the manager run
+/// `cartouche --state-dir <abs> install <dir> --override-only` elevated, which
+/// writes that one file.
+pub fn install(ctx: &Ctx) -> Answer {
+    let dir = install_dir(&load(ctx)?)?;
+    let running = || (ctx.running)();
+    let opts = InstallOpts { running: &running };
+    let prepared = install::prepare(&dir, &ctx.state, &opts).map_err(text)?;
+    std::fs::create_dir_all(ctx.state.mods()).map_err(text)?;
+    let mut settings = load(ctx)?;
+    settings.exe_path = exe_for(ctx, &prepared.target).or(settings.exe_path);
+    settings.save(&ctx.state).map_err(text)?;
+    replan(ctx, &settings)?;
+    let notice = match (ctx.write_override)(&dir, &ctx.state, &running) {
+        Ok(done) if done.unchanged && prepared.loader_changed => {
+            "Loader updated. Start Wonderdraft (or restart it) to use it."
+        }
+        Ok(done) if done.unchanged => "The loader is up to date; nothing changed.",
+        Ok(_) => "Installed: override.cfg now starts the loader.",
+        Err(InstallError::NeedsAdmin(_)) => {
+            elevated(
+                ctx,
+                vec![
+                    "--state-dir".into(),
+                    ctx.state.root().display().to_string(),
+                    "install".into(),
+                    dir.display().to_string(),
+                    "--override-only".into(),
+                ],
+            )?;
+            "Installed (with administrator rights): override.cfg now starts the loader."
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    Ok(with_notice(overview(ctx)?, notice.to_string()))
+}
+
+/// Uninstall (spec §7): in-process; only if that needs administrator rights
+/// does the manager run `cartouche --state-dir <abs> uninstall <dir>` elevated.
+pub fn uninstall(ctx: &Ctx) -> Answer {
+    let settings = load(ctx)?;
+    let dir = install_dir(&settings)?;
+    let notice = match (ctx.uninstall)(&dir, &ctx.state) {
+        Ok(said) => said,
+        Err(InstallError::NeedsAdmin(_)) => {
+            // Read before the elevated child changes anything; it is a
+            // separate process, so its own message is not seen here.
+            let dropped = install::dropped_note(
+                &install::uninstall_drops(&dir).unwrap_or_default(),
+                &install::removed_copy(&ctx.state),
+            );
+            // Kept here, unelevated: the elevated child writes only
+            // override.cfg.
+            install::keep_removed_copy(&dir, &ctx.state).map_err(|e| e.to_string())?;
+            elevated(
+                ctx,
+                vec![
+                    "--state-dir".into(),
+                    ctx.state.root().display().to_string(),
+                    "uninstall".into(),
+                    dir.display().to_string(),
+                    "--copy-kept".into(),
+                ],
+            )?;
+            format!(
+                "Uninstalled (with administrator rights). Restart Wonderdraft to start it \
+                 plain.{dropped}"
+            )
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    replan(ctx, &settings)?;
+    Ok(with_notice(overview(ctx)?, notice))
+}
+
+pub fn open_log(ctx: &Ctx) -> Answer {
+    let log = ctx.state.log();
+    if !log.is_file() {
+        return Err(format!(
+            "There is no loader.log yet in {}: Wonderdraft has not started with the loader.",
+            ctx.state.root().display()
+        ));
+    }
+    (ctx.open)(&log)?;
+    overview(ctx)
+}
+
+pub fn open_mods_folder(ctx: &Ctx) -> Answer {
+    let mods = ctx.state.mods();
+    std::fs::create_dir_all(&mods).map_err(text)?;
+    (ctx.open)(&mods)?;
+    overview(ctx)
+}
+
+/// The only addresses the window can open, by key. The webview has no
+/// shell/opener plugin; it names a key and Rust opens the URL.
+/// The `knownframe.com` documentation pages are placeholders: they do not exist yet.
+const LINKS: &[(&str, &str)] = &[
+    ("repo", "https://github.com/thekannen/cartouche"),
+    ("issue", "https://github.com/thekannen/cartouche/issues/new"),
+    ("sponsor", "https://github.com/sponsors/thekannen"),
+    (
+        "docs-start",
+        "https://knownframe.com/cartouche/docs/getting-started",
+    ),
+    (
+        "docs-mods",
+        "https://knownframe.com/cartouche/docs/writing-mods",
+    ),
+    (
+        "docs-troubleshooting",
+        "https://knownframe.com/cartouche/docs/troubleshooting",
+    ),
+    (
+        "docs-dev",
+        "https://knownframe.com/cartouche/docs/developers",
+    ),
+    ("changelog", "https://knownframe.com/cartouche/changelog"),
+];
+
+fn link_url(key: &str) -> Result<&'static str, String> {
+    LINKS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, url)| *url)
+        .ok_or_else(|| format!("{key:?} is not a known link."))
+}
+
+/// Opens one allowlisted link in the system browser.
+pub fn open_link(ctx: &Ctx, key: &str) -> Result<(), String> {
+    (ctx.open)(Path::new(link_url(key)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cartouche_core::install;
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::sync::{Arc, Mutex};
+
+    /// A temp state folder, a temp install folder (a stock Godot project, as
+    /// the fixture) and a stand-in executable the fingerprint is taken from.
+    struct World {
+        _tmp: tempfile::TempDir,
+        state: PathBuf,
+        dir: PathBuf,
+        exe: PathBuf,
+    }
+
+    fn world() -> World {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        let dir = tmp.path().join("game");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("project.godot"), "config_version=3\n").unwrap();
+        let exe = tmp.path().join("Godot.exe");
+        fs::write(&exe, b"not really an exe").unwrap();
+        World {
+            _tmp: tmp,
+            state,
+            dir,
+            exe,
+        }
+    }
+
+    fn ctx(w: &World) -> Ctx {
+        Ctx {
+            state: StateDir::at(w.state.clone()),
+            exe_override: Some(w.exe.clone()),
+            default_dir: None,
+            running: Box::new(|| false),
+            write_override: Box::new(|d: &Path, s: &StateDir, r: &dyn Fn() -> bool| {
+                install::write_override_only(d, s, r)
+            }),
+            uninstall: Box::new(|d: &Path, s: &StateDir| install::uninstall(d, s, true)),
+            elevate: Box::new(|_: &[String]| panic!("no elevation expected")),
+            open: Box::new(|_: &Path| Ok(())),
+            discard: Box::new(|p: &Path| fs::remove_dir_all(p).map_err(|e| e.to_string())),
+            // No list there: offline, nothing listed, nothing blocked.
+            list_base: ListBase::Folder(w._tmp.path().join("no-list")),
+            latest: Arc::new(|_: &ModSource| Err("offline".to_string())),
+            update_base: ListBase::Folder(w._tmp.path().join("no-release")),
+            refresh_failed: Default::default(),
+        }
+    }
+
+    const NO_MODS: &str = r#"{"format":1,"mods":[]}"#;
+    const NO_BLOCKS: &str = r#"{"format":1,"blocked":[]}"#;
+
+    /// A list folder in the world's temp folder (never `CARTOUCHE_LIST_URL`).
+    fn list_folder(w: &World, list: &str, blocked: &str) -> ListBase {
+        let dir = w._tmp.path().join("list");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("mods.json"), list).unwrap();
+        fs::write(dir.join("blocked.json"), blocked).unwrap();
+        ListBase::Folder(dir)
+    }
+
+    const TINY_PNG: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, b'r', b'e', b's', b't',
+    ];
+
+    /// A mod whose mod.json carries `extra` fields (JSON, after a comma).
+    fn add_mod_with(w: &World, id: &str, extra: &str) -> std::path::PathBuf {
+        let dir = w.state.join("mods").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("mod.json"),
+            format!(
+                r#"{{"id": "{id}", "name": "Mod {id}", "version": "1.0", "supported_wonderdraft": ["1.1.8.2"]{extra}}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("main.gd"),
+            "extends Node
+",
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn row_carries_the_icon_as_a_data_url() {
+        let w = world();
+        let c = ctx(&w);
+        let dir = add_mod_with(&w, "alpha", r#", "entry": "main.gd", "icon": "icon.png""#);
+        fs::write(dir.join("icon.png"), TINY_PNG).unwrap();
+        let o = overview(&c).unwrap();
+        let icon = o.rows[0].icon.as_deref().unwrap();
+        // The 8-byte PNG signature then "rest", in standard base64.
+        assert_eq!(icon, "data:image/png;base64,iVBORw0KGgpyZXN0");
+        assert_eq!(o.rows[0].icon_problem, None);
+    }
+
+    #[test]
+    fn row_reports_a_missing_icon() {
+        let w = world();
+        let c = ctx(&w);
+        add_mod_with(&w, "alpha", r#", "entry": "main.gd", "icon": "nope.png""#);
+        let o = overview(&c).unwrap();
+        assert_eq!(o.rows[0].icon, None);
+        assert_eq!(
+            o.rows[0].icon_problem.as_deref(),
+            Some("icon nope.png not found")
+        );
+    }
+
+    #[test]
+    fn row_of_a_broken_mod_has_no_icon() {
+        let w = world();
+        let c = ctx(&w);
+        let dir = add_mod_with(&w, "alpha", r#", "icon": "icon.png""#);
+        fs::write(dir.join("icon.png"), TINY_PNG).unwrap();
+        let o = overview(&c).unwrap();
+        assert_eq!(o.rows[0].status, "broken");
+        assert_eq!(
+            (o.rows[0].icon.clone(), o.rows[0].icon_problem.clone()),
+            (None, None)
+        );
+    }
+
+    fn add_mod_version(w: &World, id: &str, version: &str) {
+        let dir = w.state.join("mods").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("mod.json"),
+            format!(
+                r#"{{"id": "{id}", "name": "Mod {id}", "version": "{version}", "entry": "main.gd", "supported_wonderdraft": ["1.1.8.2"]}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(dir.join("main.gd"), "extends Node\n").unwrap();
+    }
+
+    /// A mod package ZIP in the world's temp folder; returns its path.
+    fn mod_zip(w: &World, id: &str, version: &str) -> String {
+        use std::io::Write;
+        let path = w._tmp.path().join(format!("{id}-{version}.zip"));
+        let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("mod.json", options).unwrap();
+        write!(
+            zip,
+            r#"{{"id": "{id}", "name": "Mod {id}", "version": "{version}", "entry": "main.gd", "supported_wonderdraft": ["1.1.8.2"]}}"#
+        )
+        .unwrap();
+        zip.start_file("main.gd", options).unwrap();
+        zip.write_all(b"extends Node\n").unwrap();
+        zip.finish().unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn staged(w: &World, c: &Ctx, id: &str, version: &str, source: Option<ModSource>) -> Staged {
+        let file = fs::File::open(mod_zip(w, id, version)).unwrap();
+        Staged {
+            package: cartouche_core::package::stage(&c.state, file).unwrap(),
+            source,
+        }
+    }
+
+    fn listed(repo: &str) -> ModSource {
+        ModSource::Listed { repo: repo.into() }
+    }
+
+    fn check_updates(c: &Ctx) -> Result<Vec<UpdateInfo>, String> {
+        Ok(offers(update_candidates(c)?, &*c.latest))
+    }
+
+    #[test]
+    fn source_change_is_warned_and_recorded_on_install() {
+        let w = world();
+        let c = ctx(&w);
+        let s = staged(&w, &c, "alpha", "1.0", Some(listed("x/a")));
+        assert_eq!(packages::replaces_source(&c.state, &s), None, "new install");
+        let o = install_mod(&c, s).unwrap();
+        assert_eq!(load(&c).unwrap().sources.get("alpha"), Some(&listed("x/a")));
+        assert_eq!(o.rows[0].source_label, "listed");
+
+        // The same source in another case is no change.
+        let s = staged(&w, &c, "alpha", "1.1", Some(listed("X/A")));
+        assert_eq!(packages::replaces_source(&c.state, &s), None);
+
+        let link = ModSource::Link {
+            url: "https://example.com/a/mod.json".into(),
+        };
+        let s = staged(&w, &c, "alpha", "1.1", Some(link.clone()));
+        assert_eq!(
+            packages::replaces_source(&c.state, &s).as_deref(),
+            Some(
+                "This replaces Mod alpha from the community list (x/a) with one from \
+                 https://example.com/a/mod.json."
+            )
+        );
+        let o = install_mod(&c, s).unwrap();
+        assert_eq!(load(&c).unwrap().sources.get("alpha"), Some(&link));
+        assert_eq!(o.rows[0].source_label, "link");
+
+        // A local ZIP through the real preview: warned, and the source is dropped.
+        let (s, preview) =
+            packages::prepare(&c.state, packages::Source::Zip(mod_zip(&w, "alpha", "1.2")))
+                .unwrap();
+        let preview = serde_json::to_value(&preview).unwrap();
+        assert_eq!(
+            preview["replaces_source"],
+            "This replaces Mod alpha from https://example.com/a/mod.json with one from a local ZIP."
+        );
+        let o = install_mod(&c, s).unwrap();
+        assert!(!load(&c).unwrap().sources.contains_key("alpha"));
+        assert_eq!(o.rows[0].source_label, "local");
+        assert_eq!(o.rows[0].version.as_deref(), Some("1.2"));
+
+        // ZIP over ZIP: no warning.
+        let s = staged(&w, &c, "alpha", "1.3", None);
+        assert_eq!(packages::replaces_source(&c.state, &s), None);
+
+        // No recorded source, then a listed one: warned, naming the
+        // installed mod (its mod.json), not the incoming package.
+        let installed = w.state.join("mods").join("alpha").join("mod.json");
+        let text = fs::read_to_string(&installed)
+            .unwrap()
+            .replace("\"Mod alpha\"", "\"Old Alpha\"");
+        fs::write(&installed, text).unwrap();
+        let s = staged(&w, &c, "alpha", "1.3", Some(listed("x/a")));
+        assert_eq!(
+            packages::replaces_source(&c.state, &s).as_deref(),
+            Some(
+                "This replaces Old Alpha from a local ZIP or an unknown source with one from \
+                 the community list (x/a)."
+            )
+        );
+    }
+
+    #[test]
+    fn check_updates_offers_newer_only() {
+        let w = world();
+        let mut c = ctx(&w);
+        add_mod_version(&w, "alpha", "1.2");
+        add_mod_version(&w, "local", "1.0");
+        add_mod_version(&w, "zipped", "1.0");
+        let mut settings = load(&c).unwrap();
+        settings.sources.insert("alpha".into(), listed("x/a"));
+        // A ZIP link has no release manifest to read: never fetched.
+        settings.sources.insert(
+            "zipped".into(),
+            ModSource::Link {
+                url: "https://example.com/zipped.zip".into(),
+            },
+        );
+        settings.save(&c.state).unwrap();
+        let available = Arc::new(Mutex::new(String::new()));
+        let seen = available.clone();
+        c.latest = Arc::new(move |source: &ModSource| {
+            assert_eq!(source, &listed("x/a"), "only mods with a manifest source");
+            Ok(ReleaseInfo {
+                version: seen.lock().unwrap().clone(),
+                supported_wonderdraft: vec!["1.1.8.2".into()],
+                docs: None,
+            })
+        });
+        let offer = |kind: &str, version: &str| UpdateInfo {
+            id: "alpha".into(),
+            installed: "1.2".into(),
+            available: version.into(),
+            kind: kind.into(),
+        };
+        *available.lock().unwrap() = "1.10".into();
+        assert_eq!(check_updates(&c).unwrap(), vec![offer("newer", "1.10")]);
+        *available.lock().unwrap() = "1.1".into();
+        assert_eq!(check_updates(&c).unwrap(), vec![], "no downgrades");
+        *available.lock().unwrap() = "1.2.0".into();
+        assert_eq!(check_updates(&c).unwrap(), vec![], "the same version");
+        *available.lock().unwrap() = "1.2-beta".into();
+        assert_eq!(
+            check_updates(&c).unwrap(),
+            vec![offer("different", "1.2-beta")]
+        );
+        // A source that can't be read offers nothing rather than failing.
+        c.latest = Arc::new(|_: &ModSource| Err("offline".to_string()));
+        assert_eq!(check_updates(&c).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn blocked_mod_switched_off_and_cannot_enable() {
+        let w = world();
+        let mut c = ctx(&w);
+        add_mod(&w, "bad", "1.1.8.2");
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        detect_version(&w, &c, "1.1.8.2");
+        accept_notice(&c).unwrap();
+        set_enabled(&c, "bad", true).unwrap();
+        assert_eq!(plan_ids(&w), ["bad"]);
+        let mut settings = load(&c).unwrap();
+        settings.forced.insert("bad".into(), "1.1.8.2".into());
+        settings.sources.insert("bad".into(), listed("x/bad"));
+        settings.save(&c.state).unwrap();
+        // A newer version is out, but a blocked mod is offered no update.
+        c.latest = Arc::new(|_: &ModSource| {
+            Ok(ReleaseInfo {
+                version: "9.0".into(),
+                supported_wonderdraft: vec![],
+                docs: None,
+            })
+        });
+        assert_eq!(check_updates(&c).unwrap().len(), 1);
+
+        // The manager's start: refresh the list, then replan.
+        c.list_base = list_folder(
+            &w,
+            NO_MODS,
+            r#"{"format":1,"blocked":[{"app":"wonderdraft","id":"bad","repo":"*",
+                "versions":"*","reason":"Sent map files away.","date":"2026-12-20"}]}"#,
+        );
+        listing::refresh(&c.state, &c.list_base);
+        replan_now(&c).unwrap();
+        assert!(
+            plan_ids(&w).is_empty(),
+            "a blocked mod drops out of the plan"
+        );
+        assert_eq!(check_updates(&c).unwrap(), vec![], "no update offered");
+        let o = overview(&c).unwrap();
+        let row = &o.rows[0];
+        assert_eq!(row.status, "blocked");
+        assert_eq!(row.blocked.as_deref(), Some("Sent map files away."));
+        assert!(!row.enabled, "shown off");
+        assert!(!row.can_force);
+
+        let refused = "Mod bad was removed from the community list: Sent map files away.";
+        assert_eq!(set_enabled(&c, "bad", true).unwrap_err(), refused);
+        assert_eq!(force(&c, "bad").unwrap_err(), refused);
+        set_enabled(&c, "bad", false).unwrap();
+        assert!(plan_ids(&w).is_empty());
+        assert!(w.state.join("mods").join("bad").is_dir(), "nothing deleted");
+    }
+
+    #[test]
+    fn a_version_block_offers_the_next_version_and_it_stays_off() {
+        let w = world();
+        let mut c = ctx(&w);
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        detect_version(&w, &c, "1.1.8.2");
+        install_mod(&c, staged(&w, &c, "bad", "1.0", Some(listed("x/bad")))).unwrap();
+        accept_notice(&c).unwrap();
+        set_enabled(&c, "bad", true).unwrap();
+        let available = Arc::new(Mutex::new(String::from("1.1")));
+        let seen = available.clone();
+        c.latest = Arc::new(move |_: &ModSource| {
+            Ok(ReleaseInfo {
+                version: seen.lock().unwrap().clone(),
+                supported_wonderdraft: vec!["1.1.8.2".into()],
+                docs: None,
+            })
+        });
+        // Only 1.0 is blocked: the blocked row still gets the next version.
+        c.list_base = list_folder(
+            &w,
+            NO_MODS,
+            r#"{"format":1,"blocked":[{"app":"wonderdraft","id":"bad","repo":"*",
+                "versions":["1.0"],"reason":"r","date":"2026-12-20"}]}"#,
+        );
+        listing::refresh(&c.state, &c.list_base);
+        replan_now(&c).unwrap();
+        assert_eq!(overview(&c).unwrap().rows[0].status, "blocked");
+        assert_eq!(
+            check_updates(&c).unwrap(),
+            vec![UpdateInfo {
+                id: "bad".into(),
+                installed: "1.0".into(),
+                available: "1.1".into(),
+                kind: "newer".into(),
+            }]
+        );
+        // A release that is itself blocked is not offered.
+        *available.lock().unwrap() = "1.0.0".into();
+        assert_eq!(check_updates(&c).unwrap(), vec![]);
+
+        // Installing 1.1 leaves the mod off; the user can switch it on.
+        let o = install_mod(&c, staged(&w, &c, "bad", "1.1", Some(listed("x/bad")))).unwrap();
+        let row = &o.rows[0];
+        assert_eq!(row.status, "off");
+        assert!(!row.enabled, "not switched back on by the update");
+        assert!(row.blocked.is_none());
+        assert!(plan_ids(&w).is_empty());
+        let o = set_enabled(&c, "bad", true).unwrap();
+        assert!(o.rows[0].enabled);
+        assert_eq!(plan_ids(&w), ["bad"]);
+    }
+
+    #[test]
+    fn an_update_must_carry_the_id_it_updates() {
+        let w = world();
+        let c = ctx(&w);
+        install_mod(&c, staged(&w, &c, "hello", "1.0", Some(listed("x/hello")))).unwrap();
+        install_mod(&c, staged(&w, &c, "other", "1.0", None)).unwrap();
+        let error = match packages::prepare_update(
+            &c.state,
+            packages::Source::Zip(mod_zip(&w, "other", "2.0")),
+            "hello",
+        ) {
+            Err(error) => error,
+            Ok(_) => panic!("an update for another mod was staged"),
+        };
+        assert_eq!(
+            error,
+            "This release is for the mod \"other\", not \"hello\", so it can't update \
+             \"hello\". Nothing was installed."
+        );
+        let (_, preview) = packages::prepare_update(
+            &c.state,
+            packages::Source::Zip(mod_zip(&w, "hello", "1.1")),
+            "hello",
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_value(&preview).unwrap()["version"], "1.1");
+    }
+
+    #[test]
+    fn a_blocked_mod_stays_off_when_the_block_goes_away() {
+        let w = world();
+        let mut c = ctx(&w);
+        add_mod(&w, "bad", "1.1.8.2");
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        detect_version(&w, &c, "1.1.8.2");
+        accept_notice(&c).unwrap();
+        set_enabled(&c, "bad", true).unwrap();
+        let mut settings = load(&c).unwrap();
+        settings.forced.insert("bad".into(), "1.1.8.2".into());
+        // A GitHub source, so the block by id applies.
+        settings.sources.insert("bad".into(), listed("x/bad"));
+        settings.save(&c.state).unwrap();
+        assert_eq!(plan_ids(&w), ["bad"]);
+
+        c.list_base = list_folder(
+            &w,
+            NO_MODS,
+            r#"{"format":1,"blocked":[{"app":"wonderdraft","id":"bad","repo":"*",
+                "versions":"*","reason":"r","date":"2026-12-20"}]}"#,
+        );
+        listing::refresh(&c.state, &c.list_base);
+        replan_now(&c).unwrap();
+        let settings = load(&c).unwrap();
+        assert_eq!(settings.enabled.get("bad"), Some(&false), "switched off");
+        assert!(!settings.forced.contains_key("bad"), "force dropped");
+
+        // The cache is lost (blocking fails open): the mod stays off.
+        fs::remove_file(c.state.list_cache()).unwrap();
+        replan_now(&c).unwrap();
+        assert!(plan_ids(&w).is_empty());
+        let o = overview(&c).unwrap();
+        assert_eq!(o.rows[0].status, "off");
+        assert!(!o.rows[0].enabled);
+        assert!(w.state.join("mods").join("bad").is_dir(), "nothing deleted");
+    }
+
+    #[test]
+    fn overview_switches_off_a_mod_blocked_by_the_cache() {
+        let w = world();
+        let c = ctx(&w);
+        add_mod(&w, "bad", "1.1.8.2");
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        accept_notice(&c).unwrap();
+        set_enabled(&c, "bad", true).unwrap();
+        // A cache written elsewhere (the CLI, or an earlier run).
+        let cache_blocking = |entry: String| {
+            cartouche_core::listing::save_cache(
+                &c.state,
+                &cartouche_core::listing::ListCache {
+                    fetched: 1,
+                    list: None,
+                    blocklist: Some(
+                        cartouche_core::listing::parse_blocklist(
+                            format!(r#"{{"format":1,"blocked":[{entry}]}}"#).as_bytes(),
+                        )
+                        .unwrap(),
+                    ),
+                },
+            )
+            .unwrap();
+        };
+        // Hand-installed (no source): its id alone doesn't block it.
+        cache_blocking(
+            r#"{"app":"wonderdraft","id":"bad","repo":"*","versions":"*",
+            "reason":"r","date":"2026-12-20"}"#
+                .into(),
+        );
+        overview(&c).unwrap();
+        assert_eq!(load(&c).unwrap().enabled.get("bad"), Some(&true));
+        // Its exact files do.
+        let files = cartouche_core::hash::package_hash(&w.state.join("mods").join("bad")).unwrap();
+        cache_blocking(format!(
+            r#"{{"app":"wonderdraft","id":"bad","repo":"*","versions":"*",
+            "hashes":["{files}"],"reason":"r","date":"2026-12-20"}}"#
+        ));
+        overview(&c).unwrap();
+        assert_eq!(load(&c).unwrap().enabled.get("bad"), Some(&false));
+    }
+
+    #[test]
+    fn first_enable_of_community_mod_needs_notice() {
+        let w = world();
+        let c = ctx(&w);
+        add_mod(&w, "community", "1.1.8.2");
+        add_mod(&w, "worldmap-mcp", "1.1.8.2");
+        add_mod(&w, "example-hello", "1.1.8.2");
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+
+        let o = set_enabled(&c, "community", true).unwrap();
+        assert!(o.needs_notice);
+        assert!(!o.rows.iter().find(|r| r.id == "community").unwrap().enabled);
+        assert_eq!(load(&c).unwrap().enabled.get("community"), None);
+
+        // Our ids alone don't count: no source, or another owner's.
+        let set_source = |id: &str, source: Option<ModSource>| {
+            let mut settings = load(&c).unwrap();
+            match source {
+                Some(source) => settings.sources.insert(id.into(), source),
+                None => settings.sources.remove(id),
+            };
+            settings.save(&c.state).unwrap();
+        };
+        assert!(set_enabled(&c, "worldmap-mcp", true).unwrap().needs_notice);
+        set_source("worldmap-mcp", Some(listed("someone/worldmap-mcp")));
+        assert!(set_enabled(&c, "worldmap-mcp", true).unwrap().needs_notice);
+        set_source(
+            "example-hello",
+            Some(ModSource::Link {
+                url: "https://github.com/thekannen.evil/x/releases/download/v1/m.zip".into(),
+            }),
+        );
+        assert!(set_enabled(&c, "example-hello", true).unwrap().needs_notice);
+        assert_eq!(load(&c).unwrap().enabled.get("worldmap-mcp"), None);
+
+        // Ours, from our repos, never need it.
+        set_source("worldmap-mcp", Some(listed("TheKannen/worldmap-mcp")));
+        set_source(
+            "example-hello",
+            Some(ModSource::Link {
+                url: "https://github.com/thekannen/cartouche/releases/latest/download/mod.json"
+                    .into(),
+            }),
+        );
+        for id in ["worldmap-mcp", "example-hello"] {
+            let o = set_enabled(&c, id, true).unwrap();
+            assert!(!o.needs_notice, "{id}");
+            assert!(o.rows.iter().find(|r| r.id == id).unwrap().enabled);
+        }
+        // Switching off never needs it.
+        assert!(!set_enabled(&c, "community", false).unwrap().needs_notice);
+
+        let o = accept_notice(&c).unwrap();
+        assert!(!o.needs_notice);
+        assert!(load(&c).unwrap().notice_accepted);
+        let o = set_enabled(&c, "community", true).unwrap();
+        assert!(!o.needs_notice);
+        assert!(o.rows.iter().find(|r| r.id == "community").unwrap().enabled);
+    }
+
+    #[test]
+    fn replacing_a_mod_while_wonderdraft_runs_changes_nothing() {
+        let w = world();
+        let mut c = ctx(&w);
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        detect_version(&w, &c, "1.1.8.2");
+        install_mod(&c, staged(&w, &c, "hello", "1.0", Some(listed("x/hello")))).unwrap();
+        accept_notice(&c).unwrap();
+        set_enabled(&c, "hello", true).unwrap();
+        let settings = fs::read(w.state.join("settings.json")).unwrap();
+        let manifest = c.state.mods().join("hello").join("mod.json");
+        let before = fs::read(&manifest).unwrap();
+
+        c.running = Box::new(|| true);
+        let update = staged(&w, &c, "hello", "1.1", Some(listed("x/hello")));
+        let error = install_mod(&c, update).unwrap_err();
+        assert!(error.contains("Close Wonderdraft"), "{error}");
+        assert_eq!(fs::read(&manifest).unwrap(), before);
+        assert_eq!(fs::read(w.state.join("settings.json")).unwrap(), settings);
+        assert_eq!(plan_ids(&w), ["hello"]);
+    }
+
+    #[test]
+    fn update_keeps_enabled_and_data() {
+        let w = world();
+        let c = ctx(&w);
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        detect_version(&w, &c, "1.1.8.2");
+        install_mod(&c, staged(&w, &c, "hello", "1.0", Some(listed("x/hello")))).unwrap();
+        accept_notice(&c).unwrap();
+        set_enabled(&c, "hello", true).unwrap();
+        let data = c.state.data().join("hello");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("notes.txt"), "kept").unwrap();
+
+        // The update stages from the recorded source.
+        assert!(matches!(
+            update_source(&c, "hello"),
+            Ok(packages::Source::Listed(repo)) if repo == "x/hello"
+        ));
+        let o = install_mod(&c, staged(&w, &c, "hello", "1.1", Some(listed("x/hello")))).unwrap();
+        let row = &o.rows[0];
+        assert_eq!(row.version.as_deref(), Some("1.1"));
+        assert!(row.enabled);
+        assert_eq!(row.status, "planned");
+        assert!(o
+            .notice
+            .unwrap()
+            .contains("Updated Mod hello to version 1.1"));
+        assert_eq!(load(&c).unwrap().enabled.get("hello"), Some(&true));
+        assert_eq!(fs::read_to_string(data.join("notes.txt")).unwrap(), "kept");
+        assert_eq!(plan_ids(&w), ["hello"]);
+
+        // A mod from a local ZIP has no source to update from.
+        install_mod(&c, staged(&w, &c, "local", "1.0", None)).unwrap();
+        let error = update_source(&c, "local").unwrap_err();
+        assert!(error.contains("local ZIP"), "{error}");
+        // A ZIP link has no sha256 or version to check: refused the same way.
+        install_mod(
+            &c,
+            staged(
+                &w,
+                &c,
+                "zipped",
+                "1.0",
+                Some(ModSource::Link {
+                    url: "https://example.com/zipped.ZIP".into(),
+                }),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            update_source(&c, "zipped").unwrap_err(),
+            error.replacen("local", "zipped", 1),
+            "the same text as a local ZIP"
+        );
+        assert!(update_source(&c, "../x").is_err());
+    }
+
+    #[test]
+    fn open_repo_refuses_non_repo_strings() {
+        let w = world();
+        let mut c = ctx(&w);
+        let opened = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let log = opened.clone();
+        c.open = Box::new(move |p: &Path| {
+            log.lock().unwrap().push(p.to_path_buf());
+            Ok(())
+        });
+        open_repo(&c, "x/a.b-c_d").unwrap();
+        for bad in [
+            "",
+            "x",
+            "x/",
+            "x/a/b",
+            "../a",
+            "x/..",
+            "x/.",
+            "https://github.com/x/a",
+            "x/a b",
+            "x/a?y",
+            "x\\a",
+            "x/a#b",
+        ] {
+            assert!(open_repo(&c, bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec![PathBuf::from("https://github.com/x/a.b-c_d")]
+        );
+    }
+
+    #[test]
+    fn browse_lists_wonderdraft_entries_and_marks_installed() {
+        let w = world();
+        let mut c = ctx(&w);
+        add_mod(&w, "a", "1.1.8.2");
+        c.list_base = list_folder(
+            &w,
+            r#"{"format":1,"mods":[
+              {"app":"wonderdraft","id":"a","name":"A","author":"x","description":"d",
+               "repo":"x/a","listed":"2026-12-10"},
+              {"app":"wonderdraft","id":"b","name":"B","author":"y","description":"e",
+               "repo":"y/b","listed":"2026-12-11"},
+              {"app":"dungeondraft","id":"c","name":"C","author":"z","description":"f",
+               "repo":"z/c","listed":"2026-12-12"},
+              {"app":"wonderdraft","id":"d","name":"D","author":"z","description":"g",
+               "repo":"../d","listed":"2026-12-12"}]}"#,
+            NO_BLOCKS,
+        );
+        let view = browse_with(&c, listing::refresh(&c.state, &c.list_base)).unwrap();
+        assert_eq!(view.notice, None);
+        let shown: Vec<(&str, bool)> = view
+            .entries
+            .iter()
+            .map(|e| (e.id.as_str(), e.installed))
+            .collect();
+        assert_eq!(shown, [("a", true), ("b", false)]);
+        let json = serde_json::to_value(&view.entries[1]).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"id":"b","name":"B","author":"y","description":"e",
+                               "repo":"y/b","installed":false})
+        );
+
+        // No list and no cache: nothing to show, and it says why.
+        c.list_base = ListBase::Folder(w._tmp.path().join("gone"));
+        fs::remove_file(c.state.list_cache()).unwrap();
+        let view = browse_with(&c, listing::refresh(&c.state, &c.list_base)).unwrap();
+        assert!(view.entries.is_empty());
+        assert_eq!(
+            view.notice.as_deref(),
+            Some("Couldn't check the community list.")
+        );
+
+        // Details come from the injected fetcher, for valid repos only.
+        let latest: &FetchLatest = &|source: &ModSource| {
+            assert_eq!(source, &listed("y/b"));
+            Ok(ReleaseInfo {
+                version: "2.0".into(),
+                supported_wonderdraft: vec!["1.1.8.2".into()],
+                docs: None,
+            })
+        };
+        let details = browse_details(latest, "y/b").unwrap();
+        assert_eq!(
+            serde_json::to_value(&details).unwrap(),
+            serde_json::json!({"version":"2.0","supported_wonderdraft":["1.1.8.2"],"docs":null})
+        );
+        assert!(browse_details(latest, "../b").is_err());
+    }
+
+    fn add_mod(w: &World, id: &str, supports: &str) {
+        let dir = w.state.join("mods").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("mod.json"),
+            format!(
+                r#"{{"id": "{id}", "name": "Mod {id}", "version": "0.1.0", "entry": "main.gd", "supported_wonderdraft": ["{supports}"]}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(dir.join("main.gd"), "extends Node\n").unwrap();
+    }
+
+    fn plan(w: &World) -> serde_json::Value {
+        serde_json::from_slice(&fs::read(w.state.join("plan.json")).unwrap()).unwrap()
+    }
+
+    fn plan_ids(w: &World) -> Vec<String> {
+        plan(w)["mods"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// Every path under `root`, relative, with each file's bytes.
+    fn snapshot(root: &Path) -> BTreeSet<(String, Vec<u8>)> {
+        let mut out = BTreeSet::new();
+        fn walk(root: &Path, dir: &Path, out: &mut BTreeSet<(String, Vec<u8>)>) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for e in entries {
+                let p = e.unwrap().path();
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                if p.is_dir() {
+                    out.insert((rel + "/", Vec::new()));
+                    walk(root, &p, out);
+                } else {
+                    out.insert((rel, fs::read(&p).unwrap()));
+                }
+            }
+        }
+        walk(root, root, &mut out);
+        out
+    }
+
+    fn dir_str(w: &World) -> String {
+        w.dir.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn an_older_loader_copy_is_flagged_and_reinstall_says_it_updated() {
+        let w = world();
+        let c = ctx(&w);
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        let o = install(&c).unwrap();
+        assert!(o.loader_current);
+        let notice = o.notice.unwrap_or_default();
+        assert!(notice.starts_with("Installed"), "{notice}");
+
+        // The copy an older Cartouche installed, while Wonderdraft runs (so
+        // the overview can't replace it).
+        write_old_loader(&c);
+        let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let seen = open.clone();
+        let mut c = c;
+        c.running = Box::new(move || seen.load(std::sync::atomic::Ordering::SeqCst));
+        let o = overview(&c).unwrap();
+        assert!(!o.loader_current);
+        assert_eq!(o.installed_loader_version.as_deref(), Some("0.9.0"));
+        assert_eq!(o.loader_version, install::loader_version());
+
+        open.store(false, std::sync::atomic::Ordering::SeqCst);
+        write_old_loader(&c);
+        let o = install(&c).unwrap();
+        assert!(o.loader_current);
+        let notice = o.notice.unwrap_or_default();
+        assert!(notice.starts_with("Loader updated"), "{notice}");
+
+        // Nothing to change.
+        let notice = install(&c).unwrap().notice.unwrap_or_default();
+        assert!(notice.contains("up to date"), "{notice}");
+    }
+
+    fn write_old_loader(c: &Ctx) {
+        fs::write(
+            c.state.loader_script(),
+            "extends Node\nconst LOADER_VERSION = \"0.9.0\"\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_older_loader_copy_refreshes_itself_once_wonderdraft_is_closed() {
+        let w = world();
+        let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let seen = open.clone();
+        let mut c = ctx(&w);
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        install(&c).unwrap();
+        let cfg = fs::read(w.dir.join("override.cfg")).unwrap();
+        c.running = Box::new(move || seen.load(std::sync::atomic::Ordering::SeqCst));
+        write_old_loader(&c);
+
+        // Wonderdraft is open: flagged, untouched, quiet.
+        let o = overview(&c).unwrap();
+        assert!(!o.loader_current);
+        assert!(o.loader_older);
+        assert_eq!(o.notice, None);
+
+        // Closed: the overview puts this build's loader in place and says so.
+        open.store(false, std::sync::atomic::Ordering::SeqCst);
+        let o = overview(&c).unwrap();
+        assert!(o.loader_current);
+        let notice = o.notice.unwrap_or_default();
+        assert!(notice.starts_with("Loader updated to"), "{notice}");
+        assert_eq!(fs::read(w.dir.join("override.cfg")).unwrap(), cfg);
+
+        // Once only.
+        assert_eq!(overview(&c).unwrap().notice, None);
+    }
+
+    #[test]
+    fn a_same_version_copy_from_another_build_is_replaced() {
+        let w = world();
+        let c = ctx(&w);
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        install(&c).unwrap();
+        let ours = install::loader_version().unwrap();
+        fs::write(
+            c.state.loader_script(),
+            format!("extends Node\nconst LOADER_VERSION = \"{ours}\"\n# another build\n"),
+        )
+        .unwrap();
+        let o = overview(&c).unwrap();
+        assert!(o.loader_current);
+        let notice = o.notice.unwrap_or_default();
+        assert!(notice.starts_with("Loader updated to"), "{notice}");
+    }
+
+    #[test]
+    fn a_newer_loader_copy_is_left_alone() {
+        let w = world();
+        let c = ctx(&w);
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        install(&c).unwrap();
+        let newer = "extends Node\nconst LOADER_VERSION = \"99.0.0\"\n";
+        fs::write(c.state.loader_script(), newer).unwrap();
+        let o = overview(&c).unwrap();
+        assert!(!o.loader_current);
+        assert!(!o.loader_older);
+        assert_eq!(o.notice, None);
+        assert_eq!(fs::read_to_string(c.state.loader_script()).unwrap(), newer);
+    }
+
+    #[test]
+    fn a_failed_loader_refresh_is_said_once_and_not_retried() {
+        let w = world();
+        let c = ctx(&w);
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        install(&c).unwrap();
+        write_old_loader(&c);
+        // The folder is no longer a target: prepare refuses.
+        fs::remove_file(w.dir.join("project.godot")).unwrap();
+        let o = overview(&c).unwrap();
+        assert!(!o.loader_current);
+        let notice = o.notice.unwrap_or_default();
+        assert!(
+            notice.starts_with("Could not update the loader"),
+            "{notice}"
+        );
+        assert_eq!(overview(&c).unwrap().notice, None);
+    }
+
+    #[test]
+    fn the_overview_writes_no_loader_when_none_is_installed() {
+        let w = world();
+        let c = ctx(&w);
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        let o = overview(&c).unwrap();
+        assert_eq!(o.loader, LoaderState::Absent);
+        assert!(!c.state.loader_script().exists());
+    }
+
+    #[test]
+    fn app_update_names_a_newer_release_only() {
+        let w = world();
+        let dir = w._tmp.path().join("release");
+        fs::create_dir_all(&dir).unwrap();
+        let base = ListBase::Folder(dir.clone());
+        fs::write(
+            dir.join("latest.json"),
+            r#"{"format":1,"version":"99.0.0"}"#,
+        )
+        .unwrap();
+        let found = app_update(&base).unwrap();
+        assert_eq!(found.current, env!("CARGO_PKG_VERSION"));
+        assert_eq!(found.available.as_deref(), Some("99.0.0"));
+        fs::write(
+            dir.join("latest.json"),
+            format!(
+                r#"{{"format":1,"version":"{}"}}"#,
+                env!("CARGO_PKG_VERSION")
+            ),
+        )
+        .unwrap();
+        assert_eq!(app_update(&base).unwrap().available, None);
+        fs::remove_file(dir.join("latest.json")).unwrap();
+        assert!(app_update(&base).is_err());
+    }
+
+    #[test]
+    fn open_release_opens_only_a_checked_versions_page() {
+        let w = world();
+        let opened = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let log = opened.clone();
+        let mut c = ctx(&w);
+        c.open = Box::new(move |p: &Path| {
+            log.lock().unwrap().push(p.to_path_buf());
+            Ok(())
+        });
+        open_release(&c, "1.2.0").unwrap();
+        assert!(open_release(&c, "1.2.0/../../x").is_err());
+        assert!(open_release(&c, "https://example.com").is_err());
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec![PathBuf::from(
+                "https://github.com/thekannen/cartouche/releases/tag/v1.2.0"
+            )]
+        );
+    }
+
+    #[test]
+    fn overview_lists_rows_and_loader_state() {
+        let w = world();
+        let c = ctx(&w);
+        add_mod(&w, "hello", "1.1.8.2");
+        add_mod(&w, "other", "1.1.8.2");
+
+        // Nothing chosen yet.
+        let o = overview(&c).unwrap();
+        assert_eq!(o.install_dir, None);
+        assert_eq!(o.loader, LoaderState::Absent);
+        assert_eq!(o.rows.len(), 2);
+
+        let o = set_install_dir(&c, &dir_str(&w)).unwrap();
+        assert_eq!(o.install_dir.as_deref(), Some(dir_str(&w).as_str()));
+        assert_eq!(o.loader, LoaderState::Absent);
+        assert_eq!(o.refusal, None);
+        assert_eq!(o.version, None, "a new install has no version name");
+        let ids: Vec<&str> = o.rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["hello", "other"]);
+        let hello = &o.rows[0];
+        assert!(!hello.enabled, "mods default off");
+        assert_eq!(hello.status, "off");
+        assert_eq!(hello.name, "Mod hello");
+        assert_eq!(hello.version.as_deref(), Some("0.1.0"));
+        assert_eq!(hello.supports, ["1.1.8.2"]);
+        assert_eq!(hello.last_start, None);
+
+        let o = install(&c).unwrap();
+        assert_eq!(o.loader, LoaderState::Ours);
+
+        // A file someone else wrote: the loader line shows §7's refusal.
+        fs::write(
+            w.dir.join("override.cfg"),
+            "[autoload]\nOther=\"*res://x.gd\"\n",
+        )
+        .unwrap();
+        let o = overview(&c).unwrap();
+        assert_eq!(
+            o.loader,
+            LoaderState::Foreign {
+                head: "[autoload]\nOther=\"*res://x.gd\"".into()
+            }
+        );
+        let refusal = o.refusal.unwrap();
+        assert!(
+            refusal.contains("that this loader didn't write"),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn overview_reads_last_run() {
+        let w = world();
+        let c = ctx(&w);
+        add_mod(&w, "hello", "1.1.8.2");
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        fs::create_dir_all(&w.state).unwrap();
+        fs::write(
+            w.state.join("last_run.json"),
+            r#"{"format": 1, "time": 5, "plan_matched": true,
+                "fingerprint": {"exe": {"name": "Other.exe", "size": 1, "mtime": 1},
+                                "pck": {"name": "Other.pck", "size": -1, "mtime": -1}},
+                "version_setting": {"key": "application/config/version", "value": "1.1.8.2"},
+                "mods": [{"id": "hello", "outcome": "started"}]}"#,
+        )
+        .unwrap();
+        let o = overview(&c).unwrap();
+        assert_eq!(o.rows[0].last_start.as_deref(), Some("started"));
+        assert_eq!(o.version, None);
+        assert!(o.version_changed, "the last start saw another executable");
+        assert!(o.last_run.is_some());
+    }
+
+    fn detect_version(w: &World, c: &Ctx, version: &str) -> Overview {
+        let fingerprint = fingerprint::of(&w.exe).unwrap();
+        fs::write(
+            w.state.join("last_run.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "format": 1, "time": 5, "plan_matched": false,
+                "fingerprint": fingerprint,
+                "version_setting": {"key": "global.VERSION", "value": version},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        overview(c).unwrap()
+    }
+
+    #[test]
+    fn remove_mod_takes_it_out_of_the_plan_and_settings() {
+        let w = world();
+        let c = ctx(&w);
+        add_mod(&w, "hello", "1.1.8.2");
+        add_mod(&w, "other", "1.1.8.2");
+        fs::create_dir_all(w.state.join("data").join("hello")).unwrap();
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        accept_notice(&c).unwrap();
+        detect_version(&w, &c, "1.1.8.2");
+        set_enabled(&c, "hello", true).unwrap();
+        set_enabled(&c, "other", true).unwrap();
+        assert_eq!(plan_ids(&w), ["hello", "other"]);
+
+        let o = remove_mod(&c, "hello", false).unwrap();
+        assert_eq!(plan_ids(&w), ["other"]);
+        assert_eq!(
+            o.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["other"]
+        );
+        assert!(!w.state.join("mods").join("hello").exists());
+        assert!(w.state.join("data").join("hello").is_dir(), "data kept");
+        let notice = o.notice.unwrap();
+        assert!(notice.starts_with("Removed Mod hello"), "{notice}");
+        assert!(notice.contains("saved data stays"), "{notice}");
+        let settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(w.state.join("settings.json")).unwrap()).unwrap();
+        assert!(settings["enabled"].get("hello").is_none());
+
+        let o = remove_mod(&c, "other", true).unwrap();
+        assert!(plan_ids(&w).is_empty());
+        assert!(o.rows.is_empty());
+        assert!(remove_mod(&c, "other", true).is_err(), "already gone");
+        assert!(remove_mod(&c, "../x", true).is_err(), "not a mod id");
+    }
+
+    #[test]
+    fn remove_mod_refuses_while_wonderdraft_runs() {
+        let w = world();
+        let mut c = ctx(&w);
+        add_mod(&w, "hello", "1.1.8.2");
+        c.running = Box::new(|| true);
+        let err = remove_mod(&c, "hello", false).unwrap_err();
+        assert!(err.contains("Close Wonderdraft"), "{err}");
+        assert!(w.state.join("mods").join("hello").is_dir());
+    }
+
+    #[test]
+    fn rows_carry_repo_and_docs() {
+        let w = world();
+        let c = ctx(&w);
+        add_mod(&w, "hello", "1.1.8.2");
+        let path = w.state.join("mods").join("hello").join("mod.json");
+        let mut m: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        m["repo"] = "someone/hello".into();
+        m["docs"] = "https://example.com/hello".into();
+        fs::write(&path, m.to_string()).unwrap();
+        let o = overview(&c).unwrap();
+        assert_eq!(o.rows[0].repo.as_deref(), Some("someone/hello"));
+        assert_eq!(o.rows[0].docs.as_deref(), Some("https://example.com/hello"));
+
+        // The source it was installed from wins over mod.json's repo.
+        let mut settings = load(&c).unwrap();
+        settings.sources.insert(
+            "hello".into(),
+            ModSource::Listed {
+                repo: "list/hello".into(),
+            },
+        );
+        settings.save(&c.state).unwrap();
+        assert_eq!(
+            overview(&c).unwrap().rows[0].repo.as_deref(),
+            Some("list/hello")
+        );
+    }
+
+    #[test]
+    fn open_docs_opens_https_only() {
+        let w = world();
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let seen = opened.clone();
+        let mut c = ctx(&w);
+        c.open = Box::new(move |p: &Path| {
+            seen.lock().unwrap().push(p.display().to_string());
+            Ok(())
+        });
+        open_docs(&c, "https://example.com/docs").unwrap();
+        for bad in [
+            "http://example.com/",
+            "file:///C:/Windows",
+            r"C:\Windows",
+            "https://u:p@example.com/",
+        ] {
+            assert!(open_docs(&c, bad).is_err(), "{bad}");
+        }
+        assert_eq!(*opened.lock().unwrap(), ["https://example.com/docs"]);
+    }
+
+    #[test]
+    fn set_enabled_rewrites_plan() {
+        let w = world();
+        let c = ctx(&w);
+        add_mod(&w, "hello", "1.1.8.2");
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        accept_notice(&c).unwrap();
+        let o = set_enabled(&c, "hello", true).unwrap();
+        assert_eq!(o.rows[0].status, "unknown-version");
+        assert!(plan_ids(&w).is_empty());
+
+        let o = detect_version(&w, &c, "1.1.8.2");
+        assert_eq!(o.version.as_deref(), Some("1.1.8.2"));
+        assert_eq!(o.rows[0].status, "planned");
+        assert_eq!(plan_ids(&w), ["hello"]);
+        let settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(w.state.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(settings["enabled"]["hello"], true);
+
+        set_enabled(&c, "hello", false).unwrap();
+        assert!(plan_ids(&w).is_empty());
+
+        // No fingerprint can be taken: the plan becomes one that starts nothing.
+        set_enabled(&c, "hello", true).unwrap();
+        assert_eq!(plan_ids(&w), ["hello"]);
+        fs::remove_file(&w.exe).unwrap();
+        set_enabled(&c, "hello", true).unwrap();
+        assert!(plan_ids(&w).is_empty());
+        assert_eq!(plan(&w)["fingerprint"]["exe"]["size"], -2);
+
+        assert!(set_enabled(&c, "nope", true).is_err(), "no such mod folder");
+        assert!(set_enabled(&c, "../x", false).is_err(), "not a mod id");
+    }
+
+    #[test]
+    fn force_requires_known_version() {
+        let w = world();
+        let c = ctx(&w);
+        add_mod(&w, "hello", "1.1.8.2");
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        accept_notice(&c).unwrap();
+
+        let err = force(&c, "hello").unwrap_err();
+        assert!(err.contains("version is unknown"), "{err}");
+        let settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(w.state.join("settings.json")).unwrap()).unwrap();
+        assert!(settings["forced"].as_object().unwrap().is_empty());
+
+        let o = detect_version(&w, &c, "1.1.9.0");
+        // Switched on but not loaded: the notice says so, not "applies".
+        let on = set_enabled(&c, "hello", true).unwrap();
+        let notice = on.notice.unwrap_or_default();
+        assert!(
+            notice.contains("stays off: not declared for 1.1.9.0"),
+            "{notice}"
+        );
+        assert!(notice.contains("Force"), "{notice}");
+        let o2 = overview(&c).unwrap();
+        assert_eq!(o.version.as_deref(), Some("1.1.9.0"));
+        assert_eq!(o2.rows[0].status, "unsupported");
+        assert_eq!(o2.rows[0].status_text, "off: not declared for 1.1.9.0");
+        assert!(o2.rows[0].can_force);
+        assert!(plan_ids(&w).is_empty());
+
+        let o = force(&c, "hello").unwrap();
+        assert_eq!(o.rows[0].status, "forced");
+        assert_eq!(o.rows[0].forced_for.as_deref(), Some("1.1.9.0"));
+        assert_eq!(plan(&w)["mods"][0]["forced"], true);
+
+        let o = unforce(&c, "hello").unwrap();
+        assert_eq!(o.rows[0].status, "unsupported");
+        assert!(plan_ids(&w).is_empty());
+    }
+
+    #[test]
+    fn a_version_named_by_hand_is_bound_to_this_install_and_plans() {
+        let w = world();
+        let c = ctx(&w);
+        add_mod(&w, "hello", "1.1.8.2");
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        accept_notice(&c).unwrap();
+        set_enabled(&c, "hello", true).unwrap();
+        assert!(plan_ids(&w).is_empty());
+
+        let o = set_version(&c, " 1.1.8.2 ").unwrap();
+        assert_eq!(o.version.as_deref(), Some("1.1.8.2"));
+        assert_eq!(plan_ids(&w), ["hello"]);
+        let settings = load(&c).unwrap();
+        assert_eq!(settings.versions.len(), 1);
+        assert_eq!(
+            settings.versions[0].fingerprint,
+            fingerprint::of(&w.exe).unwrap()
+        );
+        assert!(set_version(&c, "").is_err());
+
+        // Detection still wins for the same install when it reports a value.
+        let o = detect_version(&w, &c, "1.1.9.0");
+        assert_eq!(o.version.as_deref(), Some("1.1.9.0"));
+    }
+
+    #[test]
+    fn overview_still_draws_when_saving_a_detected_version_fails() {
+        let w = world();
+        let c = ctx(&w);
+        add_mod(&w, "hello", "1.1.8.2");
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        // Neither settings.json nor plan.json can be replaced.
+        fs::create_dir(w.state.join("settings.json.tmp")).unwrap();
+        fs::create_dir(w.state.join("plan.json.tmp")).unwrap();
+        let o = detect_version(&w, &c, "1.1.8.2");
+        assert_eq!(o.version.as_deref(), Some("1.1.8.2"));
+        assert_eq!(o.rows.len(), 1);
+        let notice = o.notice.unwrap();
+        assert!(notice.contains("could not"), "{notice}");
+    }
+
+    fn needs_admin(c: &mut Ctx) {
+        c.write_override = Box::new(|d: &Path, _: &StateDir, _: &dyn Fn() -> bool| {
+            Err(InstallError::NeedsAdmin(d.join("override.cfg")))
+        });
+        c.uninstall = Box::new(|d: &Path, _: &StateDir| {
+            Err(InstallError::NeedsAdmin(d.join("override.cfg")))
+        });
+    }
+
+    #[test]
+    fn cancelled_elevation_reports_and_changes_nothing() {
+        let w = world();
+        add_mod(&w, "hello", "1.1.8.2");
+        let c = ctx(&w);
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        accept_notice(&c).unwrap();
+        detect_version(&w, &c, "1.1.8.2");
+        set_enabled(&c, "hello", true).unwrap();
+        install(&c).unwrap();
+        // An older loader's file that install would rewrite.
+        let old = "; written by cartouche. old\n\n[autoload]\n\nCartouche=\"*C:/old/loader.gd\"\n";
+        fs::write(w.dir.join("override.cfg"), old).unwrap();
+
+        let mut c = ctx(&w);
+        needs_admin(&mut c);
+        let asked = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let log = asked.clone();
+        c.elevate = Box::new(move |args: &[String]| {
+            log.lock().unwrap().push(args.to_vec());
+            Err(ElevateError::Cancelled)
+        });
+
+        let state_before = snapshot(&w.state);
+        let err = install(&c).unwrap_err();
+        assert_eq!(
+            err,
+            "Administrator permission was declined; Wonderdraft's folder was not changed (Cartouche's own files in your profile may have been updated)."
+        );
+        assert_eq!(snapshot(&w.state), state_before, "state folder unchanged");
+        assert_eq!(fs::read_to_string(w.dir.join("override.cfg")).unwrap(), old);
+
+        let err = uninstall(&c).unwrap_err();
+        assert_eq!(
+            err,
+            "Administrator permission was declined; Wonderdraft's folder was not changed (Cartouche's own files in your profile may have been updated)."
+        );
+        assert_eq!(snapshot(&w.state), state_before, "state folder unchanged");
+        assert_eq!(fs::read_to_string(w.dir.join("override.cfg")).unwrap(), old);
+
+        // Only the override write and the uninstall were asked for elevated,
+        // with every profile path explicit.
+        let state = w.state.to_string_lossy().into_owned();
+        let asked = asked.lock().unwrap();
+        assert_eq!(
+            *asked,
+            vec![
+                vec![
+                    "--state-dir".to_string(),
+                    state.clone(),
+                    "install".into(),
+                    dir_str(&w),
+                    "--override-only".into()
+                ],
+                vec![
+                    "--state-dir".to_string(),
+                    state,
+                    "uninstall".into(),
+                    dir_str(&w),
+                    "--copy-kept".into()
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn elevated_step_runs_only_on_needs_admin() {
+        let w = world();
+        add_mod(&w, "hello", "1.1.8.2");
+        let mut c = ctx(&w);
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        // The elevated child does the write (here: the in-process function).
+        needs_admin(&mut c);
+        let state = w.state.clone();
+        c.elevate = Box::new(move |args: &[String]| {
+            assert_eq!(args[2], "install");
+            install::write_override_only(Path::new(&args[3]), &StateDir::at(state.clone()), &|| {
+                false
+            })
+            .map(|_| 0)
+            .map_err(|_| ElevateError::Failed(1))
+        });
+        let o = install(&c).unwrap();
+        assert_eq!(o.loader, LoaderState::Ours);
+
+        // A failing elevated step says so.
+        c.elevate = Box::new(|_: &[String]| Ok(1));
+        let err = uninstall(&c).unwrap_err();
+        assert!(err.contains("exit code 1"), "{err}");
+    }
+
+    /// Uninstall needs administrator rights; the elevated child is the
+    /// in-process core uninstall.
+    fn elevated_uninstall(w: &World) -> Ctx {
+        let mut c = ctx(w);
+        needs_admin(&mut c);
+        c.elevate = Box::new(move |args: &[String]| {
+            assert_eq!(args[2], "uninstall");
+            // The elevated child writes only override.cfg: the manager has
+            // already kept the copy, unelevated.
+            assert_eq!(args.last().map(String::as_str), Some("--copy-kept"));
+            let state = StateDir::at(PathBuf::from(&args[1]));
+            install::uninstall(Path::new(&args[3]), &state, false)
+                .map(|_| 0)
+                .map_err(|_| ElevateError::Failed(1))
+        });
+        c
+    }
+
+    #[test]
+    fn elevated_uninstall_says_what_it_did() {
+        // A hand-added section is named, elevated too.
+        let w = world();
+        let c = ctx(&w);
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        install(&c).unwrap();
+        let path = w.dir.join("override.cfg");
+        let text = fs::read_to_string(&path).unwrap() + "\n[display]\nwindow/size/width=1\n";
+        fs::write(&path, text).unwrap();
+        let notice = uninstall(&elevated_uninstall(&w)).unwrap().notice.unwrap();
+        assert!(notice.contains("[display]"), "{notice}");
+        // The elevated child kept the user's lines where the notice says.
+        let copy = install::removed_copy(&c.state);
+        assert!(fs::read_to_string(&copy).unwrap().contains("[display]"));
+        assert!(notice.contains(&copy.display().to_string()), "{notice}");
+        assert!(notice.contains("administrator"), "{notice}");
+        assert!(notice.contains("plain"), "{notice}");
+    }
+
+    #[test]
+    fn install_refusal_changes_nothing_in_the_install_folder() {
+        let w = world();
+        let c = ctx(&w);
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        fs::write(
+            w.dir.join("override.cfg"),
+            "[autoload]\nX=\"*res://x.gd\"\n",
+        )
+        .unwrap();
+        let before = snapshot(&w.dir);
+        let err = install(&c).unwrap_err();
+        assert!(err.contains("that this loader didn't write"), "{err}");
+        assert_eq!(snapshot(&w.dir), before);
+    }
+
+    #[test]
+    fn set_install_dir_refuses_a_non_target() {
+        let w = world();
+        let c = ctx(&w);
+        let err = set_install_dir(&c, &w.state.to_string_lossy()).unwrap_err();
+        assert!(
+            err.contains("is not a folder") || err.contains("neither"),
+            "{err}"
+        );
+        assert!(!w.state.join("settings.json").exists());
+    }
+
+    #[test]
+    fn open_commands_open_state_paths() {
+        let w = world();
+        let mut c = ctx(&w);
+        let opened = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let log = opened.clone();
+        c.open = Box::new(move |p: &Path| {
+            log.lock().unwrap().push(p.to_path_buf());
+            Ok(())
+        });
+        assert!(open_log(&c).unwrap_err().contains("no loader.log"));
+        fs::create_dir_all(&w.state).unwrap();
+        fs::write(w.state.join("loader.log"), "x\n").unwrap();
+        open_log(&c).unwrap();
+        open_mods_folder(&c).unwrap();
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec![w.state.join("loader.log"), w.state.join("mods")]
+        );
+    }
+
+    #[test]
+    fn open_link_allows_only_known_keys() {
+        let w = world();
+        let mut c = ctx(&w);
+        let opened = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let log = opened.clone();
+        c.open = Box::new(move |p: &Path| {
+            log.lock().unwrap().push(p.to_path_buf());
+            Ok(())
+        });
+        open_link(&c, "repo").unwrap();
+        assert!(open_link(&c, "https://example.com")
+            .unwrap_err()
+            .contains("not a known link"));
+        assert!(open_link(&c, "").is_err());
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec![PathBuf::from("https://github.com/thekannen/cartouche")]
+        );
+        assert!(LINKS.iter().all(|(_, u)| u.starts_with("https://")));
+    }
+}

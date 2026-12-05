@@ -1,0 +1,92 @@
+# Cartouche
+
+**Mods for Wonderdraft, without the fiddling.** Cartouche is a free mod
+manager for Wonderdraft. Find mods, install them, switch them on and off,
+and keep them up to date, all from one window.
+
+Cartouche is unofficial and free. It is not made, sponsored or endorsed by
+Megasploot or Tailwind Games, LLC.
+
+![Cartouche's manager, listing installed mods with their on/off switches](guide/images/manager.png)
+
+## What it does
+
+- **Installs mods in a few clicks.** Pick a mod's ZIP, or paste its
+  release link. Cartouche shows you what's inside before anything is
+  installed.
+- **Switches mods on and off.** Every mod has its own switch. Choose
+  **Mods ▸ Restart Wonderdraft to Apply** inside Wonderdraft, and you're
+  done.
+- **Keeps you safe through Wonderdraft updates.** A mod only runs on the
+  Wonderdraft versions its author tested. After an update, mods wait
+  until they're ready, instead of breaking your map.
+- **Keeps mods up to date.** **Check for updates** finds newer releases
+  of the mods you installed from GitHub.
+- **Gives mods a home in Wonderdraft.** A **Mods** menu, and a dock where
+  mods put their settings panels.
+- **Leaves Wonderdraft untouched.** Cartouche adds one small file beside
+  Wonderdraft and changes nothing else. One click puts plain Wonderdraft
+  back.
+
+## Install
+
+Windows, with your own copy of Wonderdraft.
+
+1. **Download** the latest `cartouche-<version>-windows-x64.zip` from
+   [Releases](https://github.com/thekannen/cartouche/releases/latest).
+2. **Unzip it** somewhere you keep programs, such as `C:\Tools\Cartouche`.
+   Keep the two `.exe` files together, in a folder only you can change.
+3. **Run `cartouche-manager.exe`.** Point it at your Wonderdraft folder
+   (usually `C:\Program Files\Wonderdraft`), then press **Install**.
+   Windows asks for administrator rights once.
+4. **Start Wonderdraft once**, then come back to Cartouche. It notes your
+   Wonderdraft version.
+5. **Add mods.** Choose **Install Mod…**, turn the mod on, and choose
+   **Mods ▸ Restart Wonderdraft to Apply** in Wonderdraft.
+
+> Windows SmartScreen may say the publisher is unknown, because Cartouche
+> isn't code-signed yet. To check your download, compare the ZIP's SHA-256
+> with `SHA256SUMS` on the release page. The full steps, including updating
+> and uninstalling, are in [INSTALL.txt](packaging/INSTALL.txt).
+
+**After a Wonderdraft update,** open Cartouche once (**Mods ▸ Manage
+Mods…**), then restart Wonderdraft.
+
+**Back to plain Wonderdraft:** press **Uninstall** in Cartouche. Your mods
+and their settings are kept in case you come back.
+
+## Write mods
+
+A Cartouche mod is a folder with a `mod.json` and a GDScript file. It can
+add a settings panel, work with the open map, and call Wonderdraft's own
+classes, with undo.
+
+- [Developer guide](guide/README.md): your first mod, testing, sharing.
+- [Tutorials](guide/README.md#tutorials): panels, symbols, labels, paths,
+  regions, export.
+- [Reference](guide/reference/wonderdraft/README.md): every Wonderdraft
+  class, with its signals, properties and methods.
+- For AI agents: [llms.txt](llms.txt) and [llms-full.txt](llms-full.txt).
+
+## Safety and privacy
+
+Mods are GDScript running inside Wonderdraft, with the same access to your
+computer as Wonderdraft itself. Cartouche checks a mod's package, but it
+can't review what a script does. Install mods from people you trust. Mod
+authors are responsible for their own mods. Cartouche itself sends nothing about
+you.
+[SECURITY.md](SECURITY.md) explains what it trusts and how to report a
+problem, [PRIVACY.md](PRIVACY.md) lists every network request it makes, and
+[KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) lists what it doesn't do yet.
+
+## The fine print
+
+Cartouche includes no Wonderdraft software, scripts, maps or art. You need
+your own copy of Wonderdraft. "Wonderdraft" is a trademark of Tailwind
+Games, LLC, used here only to say what this tool works with.
+
+Contributing: [guide/contributing.md](guide/contributing.md) and
+[AGENTS.md](AGENTS.md).
+
+MIT licence. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md). More from
+the same author: [knownframe.com/mods](https://knownframe.com/mods).

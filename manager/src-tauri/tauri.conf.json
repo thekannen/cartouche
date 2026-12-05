@@ -1,0 +1,41 @@
+{
+  "$schema": "../ui/node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Cartouche",
+  "version": "1.0.0",
+  "identifier": "com.knownframe.cartouche",
+  "build": {
+    "beforeDevCommand": {
+      "script": "cargo build -p cartouche-cli && npm run dev",
+      "cwd": "../ui",
+      "wait": false
+    },
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": {
+      "script": "cargo build --release -p cartouche-cli && npm run build",
+      "cwd": "../ui"
+    },
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "title": "Cartouche: mod manager for Wonderdraft (unofficial)",
+        "width": 900,
+        "height": 560,
+        "minWidth": 720,
+        "minHeight": 420
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost",
+      "devCsp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost ws://127.0.0.1:5173",
+      "freezePrototype": true
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.ico", "icons/icon.png"]
+  },
+  "plugins": {}
+}

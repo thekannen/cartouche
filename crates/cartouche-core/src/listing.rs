@@ -1,0 +1,986 @@
+//! The community list, the blocklist, version comparison and the listing
+//! checks (mod directory spec §6, §7, §12). Pure data and rules: fetching
+//! lives in `net`.
+
+use crate::manifest::Manifest;
+use crate::settings::{write_atomic, Settings};
+use crate::state::StateDir;
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+/// The program this build manages. Entries for any other app are skipped.
+pub const APP: &str = "wonderdraft";
+
+const FORMAT: u32 = 1;
+const STALE_AFTER_SECS: u64 = 7 * 24 * 60 * 60;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ListError {
+    #[error("Update Cartouche to read the community list")]
+    Format,
+    #[error("The community list is not valid: {0}")]
+    Invalid(#[from] serde_json::Error),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListEntry {
+    pub app: String,
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub description: String,
+    pub repo: String,
+    pub listed: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModList {
+    pub format: u32,
+    pub mods: Vec<ListEntry>,
+}
+
+/// `"*"` (every version) or a list of exact versions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Versions {
+    All,
+    Exact(Vec<String>),
+}
+
+impl Serialize for Versions {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Versions::All => s.serialize_str("*"),
+            Versions::Exact(v) => v.serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Versions {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            One(String),
+            Many(Vec<String>),
+        }
+        match Raw::deserialize(d)? {
+            Raw::One(s) if s == "*" => Ok(Versions::All),
+            Raw::One(_) => Err(serde::de::Error::custom(
+                "versions must be \"*\" or a list of versions",
+            )),
+            Raw::Many(v) => Ok(Versions::Exact(v)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockEntry {
+    pub app: String,
+    pub id: String,
+    pub repo: String,
+    pub versions: Versions,
+    #[serde(default)]
+    pub hashes: Vec<String>,
+    pub reason: String,
+    pub date: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Blocklist {
+    pub format: u32,
+    pub blocked: Vec<BlockEntry>,
+}
+
+fn check_format(bytes: &[u8]) -> Result<(), ListError> {
+    let value: serde_json::Value = serde_json::from_slice(bytes)?;
+    match value.get("format").and_then(|f| f.as_u64()) {
+        Some(f) if f == u64::from(FORMAT) => Ok(()),
+        _ => Err(ListError::Format),
+    }
+}
+
+pub fn parse_list(bytes: &[u8]) -> Result<ModList, ListError> {
+    check_format(bytes)?;
+    Ok(serde_json::from_slice(bytes)?)
+}
+
+pub fn parse_blocklist(bytes: &[u8]) -> Result<Blocklist, ListError> {
+    check_format(bytes)?;
+    Ok(serde_json::from_slice(bytes)?)
+}
+
+/// The entries for this app (`APP`).
+pub fn wonderdraft_entries(list: &ModList) -> Vec<&ListEntry> {
+    list.mods.iter().filter(|e| e.app == APP).collect()
+}
+
+/// Where an installed mod came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ModSource {
+    Listed { repo: String },
+    Link { url: String },
+}
+
+/// The GitHub `owner/name` a source names: a listed repo, or a pasted
+/// `https://github.com/owner/name/...` link.
+pub fn source_repo(source: Option<&ModSource>) -> Option<String> {
+    match source? {
+        ModSource::Listed { repo } => Some(repo.clone()),
+        ModSource::Link { url } => {
+            let rest = url.strip_prefix("https://github.com/")?;
+            let mut parts = rest.split('/');
+            let owner = parts.next().filter(|s| !s.is_empty())?;
+            let name = parts.next()?;
+            let name = name.split(['?', '#']).next().unwrap_or("");
+            let name = name.strip_suffix(".git").unwrap_or(name);
+            if name.is_empty() {
+                return None;
+            }
+            let owner = owner.split(['?', '#']).next().unwrap_or("");
+            if owner.is_empty() {
+                return None;
+            }
+            Some(format!("{owner}/{name}"))
+        }
+    }
+}
+
+/// Hashes compare as text, trimmed and with lower-case hex.
+fn same_hash(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+/// The blocklist entry that blocks this mod, if any (spec §12.3). By files,
+/// any mod: `package_hash` (the mod folder's `hash::package_hash`; `None`
+/// when not computed) is in the entry's `hashes`. By name, GitHub sources
+/// only: the recorded source is a listed repo or a `github.com` link, the id
+/// matches, the entry's repo is `"*"` or that repo, and `versions` covers
+/// `version`. A mod with no recorded source, or a link on another host, is
+/// matched by files only: ids are not namespaced, so an id alone would catch
+/// developers' working copies and unrelated mods.
+pub fn blocked_by<'a>(
+    list: &'a Blocklist,
+    id: &str,
+    source: Option<&ModSource>,
+    version: &str,
+    package_hash: Option<&str>,
+) -> Option<&'a BlockEntry> {
+    let repo = source_repo(source);
+    list.blocked.iter().filter(|e| e.app == APP).find(|e| {
+        let by_files = package_hash.is_some_and(|h| e.hashes.iter().any(|x| same_hash(x, h)));
+        let by_name = repo.as_deref().is_some_and(|r| {
+            e.id == id
+                && match &e.versions {
+                    Versions::All => true,
+                    Versions::Exact(v) => v.iter().any(|x| same_version(x, version)),
+                }
+                && (e.repo == "*" || r.eq_ignore_ascii_case(&e.repo))
+        });
+        by_files || by_name
+    })
+}
+
+/// Whether any entry for this app can match by files, so a caller knows
+/// whether a mod's package hash is worth computing.
+pub fn has_hashes(list: &Blocklist) -> bool {
+    list.blocked
+        .iter()
+        .any(|e| e.app == APP && !e.hashes.is_empty())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Newer {
+    Yes,
+    Different,
+    No,
+}
+
+fn dotted(v: &str) -> Option<Vec<u64>> {
+    v.split('.').map(|p| p.parse::<u64>().ok()).collect()
+}
+
+/// Zero-padded dotted numbers when both parse, otherwise trimmed text.
+fn version_order(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    let (mut a, mut b) = (dotted(a.trim())?, dotted(b.trim())?);
+    let n = a.len().max(b.len());
+    a.resize(n, 0);
+    b.resize(n, 0);
+    Some(a.cmp(&b))
+}
+
+fn same_version(a: &str, b: &str) -> bool {
+    match version_order(a, b) {
+        Some(o) => o.is_eq(),
+        None => a.trim() == b.trim(),
+    }
+}
+
+/// Dotted numbers compare numerically (missing parts are zero). Anything
+/// else is `Different` when the text differs, `No` when it is the same.
+pub fn compare_versions(installed: &str, available: &str) -> Newer {
+    match version_order(installed, available) {
+        Some(o) if o.is_lt() => Newer::Yes,
+        Some(_) => Newer::No,
+        None if same_version(installed, available) => Newer::No,
+        None => Newer::Different,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListCache {
+    pub fetched: u64,
+    pub list: Option<ModList>,
+    pub blocklist: Option<Blocklist>,
+}
+
+pub fn load_cache(state: &StateDir) -> Option<ListCache> {
+    let bytes = std::fs::read(state.list_cache()).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub fn save_cache(state: &StateDir, cache: &ListCache) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(cache).map_err(std::io::Error::other)?;
+    write_atomic(&state.list_cache(), &bytes)
+}
+
+pub fn cache_is_stale(cache: &ListCache, now: u64) -> bool {
+    now.saturating_sub(cache.fetched) > STALE_AFTER_SECS
+}
+
+/// The first-use notice (spec §10), shown once before the first mod that
+/// isn't ours is switched on. The manager's window shows the same text.
+pub const NOTICE: &str = "Mods are made by other people and run inside Wonderdraft with full access to your computer, like Wonderdraft itself. Only turn on mods from authors you trust. A listed mod's first version was read before listing; its updates were not. Cartouche and its owner are not responsible for what mods do.";
+
+/// Our own mods: switching them on needs no first-use notice, but only when
+/// installed from one of our GitHub repos (`OUR_OWNER`); the id alone doesn't count.
+const OURS: &[&str] = &["worldmap-mcp", "example-hello"];
+const OUR_OWNER: &str = "thekannen";
+
+pub fn is_ours(settings: &Settings, id: &str) -> bool {
+    OURS.contains(&id)
+        && match settings.sources.get(id) {
+            Some(ModSource::Listed { repo }) => repo
+                .split_once('/')
+                .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(OUR_OWNER)),
+            Some(ModSource::Link { url }) => url
+                .to_ascii_lowercase()
+                .starts_with(&format!("https://github.com/{OUR_OWNER}/")),
+            None => false,
+        }
+}
+
+/// Switching on a mod that isn't ours (and isn't on already) needs the
+/// first-use notice accepted once.
+pub fn needs_notice(settings: &Settings, id: &str) -> bool {
+    !settings.notice_accepted
+        && !is_ours(settings, id)
+        && !settings.enabled.get(id).copied().unwrap_or(false)
+}
+
+/// `owner/name` with GitHub's characters only, so a list entry can't steer
+/// a request to another path.
+pub fn valid_repo(repo: &str) -> bool {
+    let mut parts = repo.split('/');
+    let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let ok = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    ok(owner) && ok(name)
+}
+
+/// `https://github.com/<repo>/releases/latest/download/mod.json`
+pub fn listed_manifest_url(repo: &str) -> Url {
+    let mut url = Url::parse("https://github.com/").expect("constant address");
+    if let Ok(mut path) = url.path_segments_mut() {
+        path.clear().extend(
+            repo.split('/')
+                .chain(["releases", "latest", "download", "mod.json"]),
+        );
+    }
+    url
+}
+
+/// A listed release's ZIP must be a GitHub release download of the same repo
+/// (owner and name compared without case). Pure: no network.
+pub fn check_download(repo: &str, download: &str) -> Result<Url, String> {
+    let refused = || {
+        format!("The release for {repo} points its download outside {repo}'s GitHub releases. Nothing was installed.")
+    };
+    let url = crate::net::https_url(download).map_err(|_| refused())?;
+    let prefix = format!("/{repo}/releases/download/").to_ascii_lowercase();
+    if url.host_str() != Some("github.com")
+        || url.port().is_some()
+        || !url.path().to_ascii_lowercase().starts_with(&prefix)
+    {
+        return Err(refused());
+    }
+    Ok(url)
+}
+
+/// A release's `mod.json` asset: the mod's manifest plus where its ZIP is
+/// and the ZIP's SHA-256 (spec §6).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Release {
+    #[serde(flatten)]
+    pub manifest: Manifest,
+    pub download: String,
+    pub sha256: Option<String>,
+}
+
+impl Release {
+    /// The release's `sha256`, lowercase, when it is 64 hex digits.
+    pub fn sha256_hex(&self) -> Result<String, String> {
+        self.sha256
+            .as_deref()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| {
+                "The release manifest needs \"sha256\": the ZIP's SHA-256 as 64 hex digits."
+                    .to_string()
+            })
+    }
+}
+
+/// Licences GitHub may detect that the listing accepts (spec §12.8), by SPDX id.
+pub const OSI_LICENCES: &[&str] = &[
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "GPL-2.0",
+    "GPL-3.0",
+    "LGPL-2.1",
+    "LGPL-3.0",
+    "MPL-2.0",
+    "ISC",
+    "Unlicense",
+    "Zlib",
+    "AGPL-3.0",
+    "EPL-2.0",
+];
+
+/// What is wrong with the licence in a GitHub `/repos/<repo>/license`
+/// answer, if anything.
+pub fn licence_problem(body: &[u8]) -> Option<String> {
+    let value: serde_json::Value = match serde_json::from_slice(body) {
+        Ok(value) => value,
+        Err(e) => return Some(format!("GitHub's licence answer is not valid: {e}")),
+    };
+    match value
+        .get("license")
+        .and_then(|l| l.get("spdx_id"))
+        .and_then(|s| s.as_str())
+    {
+        Some(id) if OSI_LICENCES.contains(&id) => None,
+        Some(id) => Some(format!(
+            "The repo's licence ({id}) is not one the list accepts: {}.",
+            OSI_LICENCES.join(", ")
+        )),
+        None => Some("GitHub detected no licence in the repo.".to_string()),
+    }
+}
+
+/// Files a listed ZIP must not contain: programs and native libraries
+/// (spec §12.8), compared without case.
+pub const NATIVE_EXTENSIONS: &[&str] = &[
+    ".exe", ".dll", ".so", ".dylib", ".gdnlib", ".gdns", ".pck", ".jar",
+];
+
+/// The release-only listing checks (spec §7, §12.8), one line per problem;
+/// none means it passes. `manifest` is the release's `mod.json` asset, `zip`
+/// the ZIP it names. Pure: no network (the ZIP is unpacked into a temporary
+/// folder for the package checks).
+pub fn check_release(manifest: &[u8], zip: &[u8], repo: &str, id: Option<&str>) -> Vec<String> {
+    let (release, mut problems) = check_release_manifest(manifest, repo, id);
+    let Some(release) = release else {
+        return problems;
+    };
+    if let Ok(expected) = release.sha256_hex() {
+        use sha2::Digest;
+        if crate::net::hex(&sha2::Sha256::digest(zip)) != expected {
+            problems.push("The ZIP does not match the release mod.json's sha256.".into());
+        }
+    }
+    let mut archive = match zip::ZipArchive::new(std::io::Cursor::new(zip)) {
+        Ok(archive) => archive,
+        Err(e) => {
+            problems.push(format!("The ZIP can't be read: {e}"));
+            return problems;
+        }
+    };
+    for index in 0..archive.len() {
+        // An entry that can't be read could hide anything: a problem, not skipped.
+        let entry = match archive.by_index_raw(index) {
+            Ok(entry) => entry,
+            Err(e) => {
+                problems.push(format!("The ZIP's entry {} can't be read: {e}", index + 1));
+                continue;
+            }
+        };
+        let name = entry.name().unwrap_or_default().into_owned();
+        let lower = name.trim_end_matches('/').to_ascii_lowercase();
+        let file = lower.rsplit('/').next().unwrap_or_default();
+        // Versioned shared libraries too: libfoo.so.1.
+        if NATIVE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext)) || file.contains(".so.") {
+            problems.push(format!("The ZIP holds a program or native library: {name}"));
+        }
+    }
+    match staged_manifest(zip) {
+        Ok(staged) if staged != release.manifest => {
+            problems.push("The ZIP's mod.json does not match the release mod.json.".into())
+        }
+        Ok(_) => {}
+        Err(e) => problems.push(format!("The ZIP fails the package checks: {e}")),
+    }
+    problems
+}
+
+/// The checks that need only the release `mod.json`: it parses, names a
+/// download in `repo`'s releases and a well-formed `sha256`, and has the
+/// expected id. A ZIP should be fetched only when the release parsed and its
+/// download passed (`check_download`).
+pub fn check_release_manifest(
+    manifest: &[u8],
+    repo: &str,
+    id: Option<&str>,
+) -> (Option<Release>, Vec<String>) {
+    let release: Release = match serde_json::from_slice(manifest) {
+        Ok(release) => release,
+        Err(e) => {
+            return (
+                None,
+                vec![format!("The release mod.json is not valid: {e}")],
+            )
+        }
+    };
+    let mut problems = Vec::new();
+    if let Some(id) = id {
+        if release.manifest.id != id {
+            problems.push(format!(
+                "The release's id is {}, not {id}.",
+                release.manifest.id
+            ));
+        }
+    }
+    if let Err(e) = check_download(repo, &release.download) {
+        problems.push(e);
+    }
+    if let Err(e) = release.sha256_hex() {
+        problems.push(e);
+    }
+    (Some(release), problems)
+}
+
+/// The manifest of `zip` after the install-time package checks (the rules
+/// `cartouche validate` applies), staged into a throwaway state folder.
+fn staged_manifest(zip: &[u8]) -> Result<Manifest, String> {
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let state = StateDir::at(scratch.path().join("state"));
+    crate::package::stage(&state, std::io::Cursor::new(zip))
+        .map(|staged| staged.manifest)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIST: &str = r#"{
+  "format": 1,
+  "mods": [
+    {
+      "app": "wonderdraft",
+      "id": "worldmap-mcp",
+      "name": "Worldmap MCP bridge",
+      "author": "thekannen",
+      "description": "Lets an AI assistant draw maps in Wonderdraft through MCP.",
+      "repo": "thekannen/worldmap-mcp",
+      "listed": "2026-12-10"
+    }
+  ]
+}"#;
+
+    const BLOCKED: &str = r#"{
+  "format": 1,
+  "blocked": [
+    {"app": "wonderdraft", "id": "some-mod", "repo": "someone/some-mod", "versions": "*",
+     "reason": "Sent map files to a remote server.", "date": "2026-12-20"}
+  ]
+}"#;
+
+    fn block(id: &str, repo: &str, versions: Versions) -> Blocklist {
+        Blocklist {
+            format: 1,
+            blocked: vec![BlockEntry {
+                app: APP.into(),
+                id: id.into(),
+                repo: repo.into(),
+                versions,
+                hashes: vec![],
+                reason: "r".into(),
+                date: "2026-12-20".into(),
+            }],
+        }
+    }
+
+    fn listed(repo: &str) -> ModSource {
+        ModSource::Listed { repo: repo.into() }
+    }
+
+    #[test]
+    fn parses_spec_examples() {
+        let list = parse_list(LIST.as_bytes()).unwrap();
+        assert_eq!(list.mods.len(), 1);
+        assert_eq!(list.mods[0].id, "worldmap-mcp");
+        assert_eq!(list.mods[0].listed, "2026-12-10");
+        let blocked = parse_blocklist(BLOCKED.as_bytes()).unwrap();
+        assert_eq!(blocked.blocked[0].versions, Versions::All);
+        assert_eq!(
+            blocked.blocked[0].reason,
+            "Sent map files to a remote server."
+        );
+    }
+
+    #[test]
+    fn other_apps_are_skipped() {
+        let mut list = parse_list(LIST.as_bytes()).unwrap();
+        let mut other = list.mods[0].clone();
+        other.app = "dungeondraft".into();
+        other.id = "other".into();
+        list.mods.push(other);
+        let kept = wonderdraft_entries(&list);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, "worldmap-mcp");
+
+        let mut bl = block("a", "*", Versions::All);
+        bl.blocked[0].app = "dungeondraft".into();
+        assert!(blocked_by(&bl, "a", Some(&listed("x/a")), "1", None).is_none());
+
+        let no_app = LIST.replace("\"app\": \"wonderdraft\",", "");
+        assert!(parse_list(no_app.as_bytes()).is_err());
+        let no_app = BLOCKED.replace("\"app\": \"wonderdraft\",", "");
+        assert!(parse_blocklist(no_app.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn refuses_other_format() {
+        let err = parse_list(br#"{"format":2,"mods":[]}"#).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Update Cartouche to read the community list"
+        );
+        let err = parse_blocklist(br#"{"format":2,"blocked":[]}"#).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Update Cartouche to read the community list"
+        );
+    }
+
+    const H1: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+    const H2: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+
+    fn hashed(id: &str, repo: &str, hashes: &[&str]) -> Blocklist {
+        let mut bl = block(id, repo, Versions::All);
+        bl.blocked[0].hashes = hashes.iter().map(|h| h.to_string()).collect();
+        bl
+    }
+
+    #[test]
+    fn blocked_by_rules() {
+        let bl = block("a", "x/a", Versions::All);
+        assert!(blocked_by(&bl, "a", Some(&listed("X/A")), "1", None).is_some());
+        // No recorded source: the id alone never blocks.
+        assert!(blocked_by(&bl, "a", None, "1", None).is_none());
+        let link = ModSource::Link {
+            url: "https://github.com/x/a/releases/download/v1/mod.zip".into(),
+        };
+        assert!(blocked_by(&bl, "a", Some(&link), "1", None).is_some());
+        assert!(blocked_by(&bl, "a", Some(&listed("y/a")), "1", None).is_none());
+        assert!(blocked_by(&bl, "b", Some(&listed("x/a")), "1", None).is_none());
+
+        // A link on another host matches by files only.
+        let elsewhere = ModSource::Link {
+            url: "https://example.com/x/a/mod.zip".into(),
+        };
+        assert!(blocked_by(&bl, "a", Some(&elsewhere), "1", None).is_none());
+
+        let any = block("a", "*", Versions::All);
+        assert!(blocked_by(&any, "a", Some(&listed("y/a")), "1", None).is_some());
+        assert!(blocked_by(&any, "a", None, "1", None).is_none());
+
+        let one = block("a", "x/a", Versions::Exact(vec!["1.0".into()]));
+        let src = Some(listed("x/a"));
+        assert!(blocked_by(&one, "a", src.as_ref(), "1.0", None).is_some());
+        assert!(blocked_by(&one, "a", src.as_ref(), "1.1", None).is_none());
+        assert!(blocked_by(&one, "a", src.as_ref(), "1.0.0", None).is_some());
+        assert!(blocked_by(&one, "a", src.as_ref(), " 1.0 ", None).is_some());
+        assert!(blocked_by(&one, "a", src.as_ref(), "1.0.1", None).is_none());
+        assert!(blocked_by(&one, "a", None, "1.0", None).is_none());
+    }
+
+    #[test]
+    fn blocked_by_files() {
+        let bl = hashed("a", "x/a", &[H1]);
+        // A hand-installed copy: caught by its files, not by its id.
+        assert!(blocked_by(&bl, "a", None, "1", Some(H1)).is_some());
+        assert!(blocked_by(&bl, "a", None, "1", Some(H2)).is_none());
+        assert!(blocked_by(&bl, "a", None, "1", None).is_none());
+        // Id, repo and version are not consulted for a file match.
+        assert!(blocked_by(&bl, "other", Some(&listed("y/b")), "9", Some(H1)).is_some());
+        let mut one = hashed("a", "x/a", &[H1]);
+        one.blocked[0].versions = Versions::Exact(vec!["1.0".into()]);
+        assert!(blocked_by(&one, "a", None, "2.0", Some(H1)).is_some());
+        // A link on another host: not by id, but by files.
+        let elsewhere = ModSource::Link {
+            url: "https://example.com/x/a/mod.zip".into(),
+        };
+        assert!(blocked_by(&bl, "a", Some(&elsewhere), "1", Some(H2)).is_none());
+        assert!(blocked_by(&bl, "a", Some(&elsewhere), "1", Some(H1)).is_some());
+        // A GitHub source still matches by id and repo, whatever its files.
+        let link = ModSource::Link {
+            url: "https://github.com/x/a/releases/download/v1/mod.zip".into(),
+        };
+        assert!(blocked_by(&bl, "a", Some(&link), "1", Some(H2)).is_some());
+        // Exact hex text: trimmed and case-folded, prefix kept.
+        let upper = hashed("a", "x/a", &[&format!(" {} ", H1.to_ascii_uppercase())]);
+        assert!(blocked_by(&upper, "z", None, "1", Some(H1)).is_some());
+        assert!(blocked_by(&bl, "z", None, "1", Some(&H1.to_ascii_uppercase())).is_some());
+        let bare = hashed("a", "x/a", &[H1.strip_prefix("sha256:").unwrap()]);
+        assert!(blocked_by(&bare, "z", None, "1", Some(H1)).is_none());
+        // Other apps are skipped for file matches too.
+        let mut other = hashed("a", "*", &[H1]);
+        other.blocked[0].app = "dungeondraft".into();
+        assert!(blocked_by(&other, "a", None, "1", Some(H1)).is_none());
+    }
+
+    #[test]
+    fn hashes_parse_and_default_to_empty() {
+        let old = parse_blocklist(BLOCKED.as_bytes()).unwrap();
+        assert!(old.blocked[0].hashes.is_empty());
+        let with = BLOCKED.replace(
+            "\"versions\": \"*\",",
+            &format!("\"versions\": \"*\", \"hashes\": [\"{H1}\"],"),
+        );
+        let bl = parse_blocklist(with.as_bytes()).unwrap();
+        assert_eq!(bl.blocked[0].hashes, [H1]);
+    }
+
+    #[test]
+    fn has_hashes_only_for_this_app() {
+        assert!(!has_hashes(&block("a", "*", Versions::All)));
+        let mut bl = hashed("a", "*", &[H1]);
+        assert!(has_hashes(&bl));
+        bl.blocked[0].app = "dungeondraft".into();
+        assert!(!has_hashes(&bl));
+    }
+
+    #[test]
+    fn link_repos_are_normalised() {
+        let bl = block("a", "x/a", Versions::All);
+        for url in [
+            "https://github.com/x/a.git",
+            "https://github.com/x/a?tab=1",
+            "https://github.com/x/a#f",
+            "https://github.com/x/a.git?x=1",
+        ] {
+            let link = ModSource::Link { url: url.into() };
+            assert!(
+                blocked_by(&bl, "a", Some(&link), "1", None).is_some(),
+                "{url}"
+            );
+            let other = block("a", "y/a", Versions::All);
+            assert!(
+                blocked_by(&other, "a", Some(&link), "1", None).is_none(),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn mod_source_json_shape() {
+        let l = listed("x/a");
+        let text = serde_json::to_string(&l).unwrap();
+        assert_eq!(text, r#"{"kind":"listed","repo":"x/a"}"#);
+        assert_eq!(serde_json::from_str::<ModSource>(&text).unwrap(), l);
+        let k = ModSource::Link {
+            url: "https://example.com/m.zip".into(),
+        };
+        let text = serde_json::to_string(&k).unwrap();
+        assert_eq!(text, r#"{"kind":"link","url":"https://example.com/m.zip"}"#);
+        assert_eq!(serde_json::from_str::<ModSource>(&text).unwrap(), k);
+    }
+
+    #[test]
+    fn compare_versions_cases() {
+        assert_eq!(compare_versions("1.9", "1.10"), Newer::Yes);
+        assert_eq!(compare_versions("1.10", "1.9"), Newer::No);
+        assert_eq!(compare_versions("1.0", "1.0"), Newer::No);
+        assert_eq!(compare_versions("1.0", "1.0-beta"), Newer::Different);
+        assert_eq!(compare_versions("rc1", "rc2"), Newer::Different);
+        assert_eq!(compare_versions("1.2", "1.2.0"), Newer::No);
+    }
+
+    const REPO: &str = "x/hello";
+    const DOWNLOAD: &str = "https://github.com/x/hello/releases/download/v1/hello.zip";
+    const HELLO: &str = r#"{"id":"hello","name":"Hello","version":"1","entry":"main.gd","supported_wonderdraft":["1.1.8.2"]}"#;
+
+    fn zip_of(entries: &[(&str, &str)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (path, text) in entries {
+            zip.start_file(*path, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn good_zip() -> Vec<u8> {
+        zip_of(&[("hello/mod.json", HELLO), ("hello/main.gd", "extends Node")])
+    }
+
+    fn sha(bytes: &[u8]) -> String {
+        use sha2::Digest;
+        crate::net::hex(&sha2::Sha256::digest(bytes))
+    }
+
+    /// The release mod.json for `zip`, downloading from `download`.
+    fn release_json(zip: &[u8], download: &str) -> Vec<u8> {
+        let mut value: serde_json::Value = serde_json::from_str(HELLO).unwrap();
+        value["download"] = download.into();
+        value["sha256"] = sha(zip).into();
+        serde_json::to_vec(&value).unwrap()
+    }
+
+    #[test]
+    fn check_release_accepts_a_good_release() {
+        let zip = good_zip();
+        let problems = check_release(&release_json(&zip, DOWNLOAD), &zip, REPO, Some("hello"));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(check_release(&release_json(&zip, DOWNLOAD), &zip, "X/Hello", None).is_empty());
+    }
+
+    #[test]
+    fn check_release_refuses_native_code() {
+        for name in [
+            "hello/tool.exe",
+            "hello/lib/native.DLL",
+            "hello/bin/x.so",
+            "hello/x.dylib",
+            "hello/x.gdnlib",
+            "hello/x.gdns",
+            "hello/data.pck",
+            "hello/deep/er/x.Jar",
+            "hello/lib/libx.so.1",
+            "hello/lib/libx.SO.1.2.3",
+        ] {
+            let zip = zip_of(&[
+                ("hello/mod.json", HELLO),
+                ("hello/main.gd", "extends Node"),
+                (name, "fixture"),
+            ]);
+            let problems = check_release(&release_json(&zip, DOWNLOAD), &zip, REPO, None);
+            assert!(
+                problems.iter().any(|p| p.contains(name)),
+                "{name}: {problems:?}"
+            );
+        }
+    }
+
+    /// An entry whose local header can't be read is a problem, not skipped
+    /// (it could hide a native library).
+    #[test]
+    fn check_release_refuses_an_unreadable_entry() {
+        let mut zip = zip_of(&[
+            ("hello/mod.json", HELLO),
+            ("hello/main.gd", "extends Node"),
+            ("hello/x.gd", "fixture"),
+        ]);
+        // Break the third entry's local header; the central directory still lists it.
+        let headers: Vec<usize> = zip
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| *w == b"PK\x03\x04")
+            .map(|(at, _)| at)
+            .collect();
+        zip[headers[2]] = b'X';
+        let problems = check_release(&release_json(&zip, DOWNLOAD), &zip, REPO, None);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with("The ZIP's entry 3 can't be read")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn check_release_refuses_other_repo_download() {
+        let zip = good_zip();
+        for download in [
+            "https://github.com/x/other/releases/download/v1/hello.zip",
+            "https://example.com/x/hello/releases/download/v1/hello.zip",
+        ] {
+            let problems = check_release(&release_json(&zip, download), &zip, REPO, None);
+            assert_eq!(problems.len(), 1, "{download}: {problems:?}");
+            assert!(problems[0].contains("outside"), "{problems:?}");
+        }
+    }
+
+    #[test]
+    fn check_release_refuses_a_bad_or_mismatched_sha256() {
+        let zip = good_zip();
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&release_json(&zip, DOWNLOAD)).unwrap();
+        value["sha256"] = "abc".into();
+        let problems = check_release(&serde_json::to_vec(&value).unwrap(), &zip, REPO, None);
+        assert!(
+            problems.iter().any(|p| p.contains("64 hex")),
+            "{problems:?}"
+        );
+        value.as_object_mut().unwrap().remove("sha256");
+        let problems = check_release(&serde_json::to_vec(&value).unwrap(), &zip, REPO, None);
+        assert!(
+            problems.iter().any(|p| p.contains("sha256")),
+            "{problems:?}"
+        );
+        value["sha256"] = "0".repeat(64).into();
+        let problems = check_release(&serde_json::to_vec(&value).unwrap(), &zip, REPO, None);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("does not match"), "{problems:?}");
+    }
+
+    #[test]
+    fn check_release_refuses_another_id_and_a_bad_package() {
+        let zip = good_zip();
+        let problems = check_release(&release_json(&zip, DOWNLOAD), &zip, REPO, Some("other"));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("other"), "{problems:?}");
+
+        // No entry file: what `cartouche validate` refuses.
+        let broken = zip_of(&[("hello/mod.json", HELLO)]);
+        let problems = check_release(&release_json(&broken, DOWNLOAD), &broken, REPO, None);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("entry file not found"), "{problems:?}");
+
+        // The ZIP's mod.json must be the release's.
+        let other = HELLO.replace("\"version\":\"1\"", "\"version\":\"2\"");
+        let differs = zip_of(&[("hello/mod.json", &other), ("hello/main.gd", "x")]);
+        let problems = check_release(&release_json(&differs, DOWNLOAD), &differs, REPO, None);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("does not match the release")),
+            "{problems:?}"
+        );
+
+        let problems = check_release(b"{ nope", &zip, REPO, None);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("mod.json"), "{problems:?}");
+
+        let problems = check_release(
+            &release_json(b"not a zip", DOWNLOAD),
+            b"not a zip",
+            REPO,
+            None,
+        );
+        assert!(problems.iter().any(|p| p.contains("ZIP")), "{problems:?}");
+    }
+
+    #[test]
+    fn licences_must_be_on_the_osi_list() {
+        let body = |spdx: &str| format!(r#"{{"license":{{"spdx_id":"{spdx}"}}}}"#);
+        for ok in ["MIT", "Apache-2.0", "GPL-3.0", "Zlib", "EPL-2.0"] {
+            assert_eq!(licence_problem(body(ok).as_bytes()), None, "{ok}");
+        }
+        for bad in ["NOASSERTION", "CC-BY-4.0", "mit"] {
+            let problem = licence_problem(body(bad).as_bytes()).unwrap();
+            assert!(problem.contains(bad), "{problem}");
+        }
+        assert!(licence_problem(b"{}").is_some());
+        assert!(licence_problem(b"not json").is_some());
+        assert_eq!(OSI_LICENCES.len(), 14);
+    }
+
+    #[test]
+    fn ours_needs_our_repo_and_the_notice_is_asked_once() {
+        let mut s = crate::settings::Settings::default();
+        assert!(!is_ours(&s, "worldmap-mcp"), "no source");
+        s.sources
+            .insert("worldmap-mcp".into(), listed("thekannen/worldmap-mcp"));
+        assert!(is_ours(&s, "worldmap-mcp"));
+        s.sources.insert(
+            "example-hello".into(),
+            ModSource::Link {
+                url: "https://github.com/TheKannen/x/releases/latest/download/mod.json".into(),
+            },
+        );
+        assert!(is_ours(&s, "example-hello"));
+        s.sources.insert("other".into(), listed("thekannen/other"));
+        assert!(!is_ours(&s, "other"), "not one of our ids");
+        s.sources
+            .insert("worldmap-mcp".into(), listed("someone/worldmap-mcp"));
+        assert!(!is_ours(&s, "worldmap-mcp"), "our id from another repo");
+
+        assert!(needs_notice(&s, "community"));
+        s.enabled.insert("community".into(), true);
+        assert!(!needs_notice(&s, "community"), "already on");
+        assert!(needs_notice(&s, "another"));
+        s.notice_accepted = true;
+        assert!(!needs_notice(&s, "another"));
+        assert!(NOTICE.starts_with("Mods are made by other people"));
+    }
+
+    #[test]
+    fn repos_and_listed_downloads() {
+        assert!(valid_repo("x/a.b-c_d"));
+        for bad in [
+            "", "x", "x/", "/a", "x/a/b", "x/..", "../a", "x/a b", "x/a?y",
+        ] {
+            assert!(!valid_repo(bad), "{bad}");
+        }
+        assert_eq!(
+            listed_manifest_url("x/a").as_str(),
+            "https://github.com/x/a/releases/latest/download/mod.json"
+        );
+        let ok = "https://github.com/X/A/releases/download/v1/a.zip";
+        assert!(check_download("x/a", ok).is_ok());
+        for bad in [
+            "https://github.com/x/other/releases/download/v1/a.zip",
+            "https://github.com/x/a-evil/releases/download/v1/a.zip",
+            "https://github.com/x/a/archive/main.zip",
+            "https://example.com/x/a/releases/download/v1/a.zip",
+            "https://github.com.evil.net/x/a/releases/download/v1/a.zip",
+            "https://github.com:444/x/a/releases/download/v1/a.zip",
+            "http://github.com/x/a/releases/download/v1/a.zip",
+            "https://github.com/x/a/releases/download/../../../y/b/releases/download/v1/a.zip",
+        ] {
+            let error = check_download("x/a", bad).unwrap_err();
+            assert!(error.contains("x/a"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn cache_roundtrip_and_staleness() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateDir::at(dir.path().join("state"));
+        assert!(load_cache(&state).is_none());
+        let cache = ListCache {
+            fetched: 1_000,
+            list: Some(parse_list(LIST.as_bytes()).unwrap()),
+            blocklist: Some(parse_blocklist(BLOCKED.as_bytes()).unwrap()),
+        };
+        save_cache(&state, &cache).unwrap();
+        assert_eq!(load_cache(&state), Some(cache.clone()));
+        let day = 24 * 60 * 60;
+        assert!(!cache_is_stale(&cache, 1_000 + 6 * day));
+        assert!(cache_is_stale(&cache, 1_000 + 8 * day));
+    }
+}

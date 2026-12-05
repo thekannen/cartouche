@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "manager/src-tauri"]
+
+# Tests build ZIPs of 128 MiB (package caps): compress them at full speed.
+[profile.dev.package.zlib-rs]
+opt-level = 3

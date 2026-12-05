@@ -1,0 +1,7 @@
+{
+  "id": "not-a-node",
+  "name": "Fixture: not-a-node",
+  "version": "0.1.0",
+  "entry": "main.gd",
+  "supported_wonderdraft": ["1.1.8.2"]
+}

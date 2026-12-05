@@ -1,0 +1,141 @@
+# Cartouche developer guide
+
+> How to write, test and share mods for Wonderdraft with Cartouche, and how
+> to work with Wonderdraft's own classes. Every page in the guide, in
+> reading order; llms-full.txt has them all in one file.
+
+- [Cartouche developer guide](guide/README.md): How to write, test and share mods for Wonderdraft with Cartouche, and how to work with Wonderdraft's own classes.
+- [Your first mod](guide/getting-started/your-first-mod.md): From an empty folder to a mod running inside Wonderdraft, in about ten minutes.
+- [mod.json](guide/getting-started/mod-json.md): The short file that tells Cartouche what your mod is called, which script starts it, and which Wonderdraft versions it runs on.
+- [The entry script](guide/getting-started/the-entry-script.md): How Cartouche starts your mod's script, in what order, and what it hands you.
+- [Testing your mod](guide/getting-started/testing.md): Run your work-in-progress mod in Wonderdraft without installing it, and read what happened.
+- [Sharing your mod](guide/getting-started/sharing.md): Package your mod so other people can install it in a few clicks, and update it later.
+- [Rules for mods](guide/getting-started/rules.md): What a Wonderdraft mod may never do, and what being a mod author means.
+- [A settings panel](guide/tutorials/a-settings-panel.md): Give your mod a panel in Cartouche's mod dock, with controls that remember the user's choices.
+- [Saving mod data](guide/tutorials/saving-mod-data.md): Keep your mod's own files between Wonderdraft starts, in the one folder that is yours.
+- [Reading the map](guide/tutorials/reading-the-map.md): Find out what map is open, how big it is, and what is on it.
+- [Placing symbols with undo](guide/tutorials/placing-symbols-with-undo.md): Add a symbol to the map from code, as one step the user can undo with Ctrl+Z.
+- [Labels, paths and regions](guide/tutorials/labels-paths-regions.md): Add text, roads and borders to the map from code, each as an undoable step.
+- [Reacting to map open and save](guide/tutorials/reacting-to-map-open-and-save.md): Notice when the user opens, creates or saves a map, and do your mod's work at the right moment.
+- [Exporting an image](guide/tutorials/exporting-an-image.md): Save the user's map as a PNG from your mod, using Wonderdraft's own export.
+- [Surviving Wonderdraft updates](guide/tutorials/surviving-wonderdraft-updates.md): Keep your mod working, or failing politely, when a Wonderdraft update changes the classes it uses.
+- [Cartouche](guide/reference/cartouche/cartouche.md): The loader's own node, which every mod can reach by the name `Cartouche`.
+- [ModTool](guide/reference/cartouche/mod-tool.md): The panel object `Cartouche.CreateModTool` returns. Its helpers fill your panel with controls.
+- [info](guide/reference/cartouche/info.md): The Dictionary your mod's `_cartouche_init(info)` receives.
+- [mod.json](guide/reference/cartouche/mod-json.md): Every field of a mod's manifest, the rule it must follow, and the error you get when it doesn't.
+- [Wonderdraft classes](guide/reference/wonderdraft/README.md): Every class in Wonderdraft's scripts, with its signals, properties and methods, grouped by what it does.
+- [Node paths](guide/reference/node-paths.md): Where things are in Wonderdraft's scene tree, as a mod sees it.
+- [Engine classes](guide/reference/engine-classes.md): Classes Wonderdraft's own build of Godot 3.0 adds. Stock Godot's docs don't cover them.
+- [AreaCreatorDialog](guide/reference/wonderdraft/AreaCreatorDialog.md): The dialog for creating a detail map from a chosen rectangle of the current map.
+- [AssetsDialog](guide/reference/wonderdraft/AssetsDialog.md): The dialog that lists the default and custom asset packs and lets the user switch them on or off for the open map.
+- [BoxPanel](guide/reference/wonderdraft/BoxPanel.md): The side panel for the box tool, shown when the box tool is active.
+- [BoxTool](guide/reference/wonderdraft/BoxTool.md): The tool that places, selects, moves, resizes and deletes decorative boxes, the nine-patch panels that sit on the map's box layer.
+- [Cache](guide/reference/wonderdraft/Cache.md): An autoload that keeps the paint brush textures and a few shared interface icons.
+- [Canvas](guide/reference/wonderdraft/Canvas.md): The map itself: it holds every layer (water, land, paths, symbols, regions, labels, overlay), a reference to every tool, and the undo history.
+- [CanvasContainer](guide/reference/wonderdraft/CanvasContainer.md): The view onto the map: it owns the camera, zoom levels, panning and edge scrolling, and forwards input to the canvas.
+- [CatmullRom](guide/reference/wonderdraft/CatmullRom.md): A Catmull-Rom spline segment through four control points, with an adjustable alpha.
+- [ColorDialog](guide/reference/wonderdraft/ColorDialog.md): A shared colour-picker dialog.
+- [Common](guide/reference/wonderdraft/Common.md): A helper autoload with static functions for loading textures and name lists, comparing layer bits, resizing anchors, and blending images.
+- [ContextualPanel](guide/reference/wonderdraft/ContextualPanel.md): The side panel that holds one settings panel per tool, plus the effects and layers panels.
+- [Cursor](guide/reference/wonderdraft/Cursor.md): The brush cursor that follows the mouse over the map.
+- [DrawPath](guide/reference/wonderdraft/DrawPath.md): The path drawing tool and the owner of every path on the map.
+- [Editor](guide/reference/wonderdraft/Editor.md): The root of the editor interface: menu bar, toolbar, side panel, map view and every dialog.
+- [EraseFreshwater](guide/reference/wonderdraft/EraseFreshwater.md): The brush that removes rivers and lakes from the land mask.
+- [EraseFreshwaterPanel](guide/reference/wonderdraft/EraseFreshwaterPanel.md): The side panel for the freshwater eraser, with a single brush size slider.
+- [EraseLandmass](guide/reference/wonderdraft/EraseLandmass.md): The brush that removes land, turning it back into water.
+- [EraseLandmassPanel](guide/reference/wonderdraft/EraseLandmassPanel.md): The side panel for the landmass eraser, with a single brush size slider.
+- [ErrorDialog](guide/reference/wonderdraft/ErrorDialog.md): A dialog that shows an error with a short description and details.
+- [ExportDialog](guide/reference/wonderdraft/ExportDialog.md): The file dialog used to export the map as an image.
+- [ExportOptionsDialog](guide/reference/wonderdraft/ExportOptionsDialog.md): The dialog where the user picks the export type, format, quality and extras before choosing a file.
+- [FileSelector](guide/reference/wonderdraft/FileSelector.md): A small control with a path display and Select and Clear buttons, used where a panel asks for an image file.
+- [FramePanel](guide/reference/wonderdraft/FramePanel.md): The side panel for the map frame: enable switch, tint, size and style list.
+- [FrameTool](guide/reference/wonderdraft/FrameTool.md): Controls the decorative frame drawn around the edge of the map.
+- [FreshwaterBrush](guide/reference/wonderdraft/FreshwaterBrush.md): The brush that paints rivers and lakes into the land mask's freshwater channel, and removes them while a modifier key is held.
+- [FreshwaterBrushPanel](guide/reference/wonderdraft/FreshwaterBrushPanel.md): The side panel for the freshwater brush, with size and roughness sliders.
+- [FxPanel](guide/reference/wonderdraft/FxPanel.md): The Map Effects panel: water and ground textures, vignette, coastline styling, freshwater colours and colour grading.
+- [GenerateProgressPopup](guide/reference/wonderdraft/GenerateProgressPopup.md): The popup with a progress bar and a random message that shows while land or territories are being generated.
+- [Global](guide/reference/wonderdraft/Global.md): The main autoload singleton holding editor-wide state: the open map's path and size, the loaded asset tables, preferences, and the references to the editor, canvas and cursor.
+- [GridPanel](guide/reference/wonderdraft/GridPanel.md): The side panel for the map grid: pattern, layer, cell size, line width and colour.
+- [GridTool](guide/reference/wonderdraft/GridTool.md): Draws and manages the map's grid, which can be square or hexagonal in either orientation.
+- [GroundColorButton](guide/reference/wonderdraft/GroundColorButton.md): A colour swatch in the ground and water colour palettes.
+- [GroundColorContainer](guide/reference/wonderdraft/GroundColorContainer.md): The grid that holds the colour swatches of a ground or water palette and lets them be dragged into a new order.
+- [GroundColorEraserButton](guide/reference/wonderdraft/GroundColorEraserButton.md): The eraser entry in a ground or water palette.
+- [GroundColorPanel](guide/reference/wonderdraft/GroundColorPanel.md): The side panel for the ground colour brush: brush shape, size, opacity, velocity, a colour palette and the layer filters.
+- [HelpDialog](guide/reference/wonderdraft/HelpDialog.md): The help window that lists the tool help text.
+- [History](guide/reference/wonderdraft/History.md): The undo stack for a map, reached as canvas.history; it is a plain object, not a node in the scene tree.
+- [Http](guide/reference/wonderdraft/Http.md): The HTTP request node that checks once a day for a newer game version and drives the update button in the editor.
+- [InspectDialog](guide/reference/wonderdraft/InspectDialog.md): A window that shows a description and a block of text, used for inspecting details.
+- [LabelPanel](guide/reference/wonderdraft/LabelPanel.md): The side panel for the label tool: font, size, colours, outline, glow, alignment, curvature, layer, presets and a name generator.
+- [LabelTool](guide/reference/wonderdraft/LabelTool.md): The label tool and the container for every label on the map.
+- [LakePanel](guide/reference/wonderdraft/LakePanel.md): The side panel for the lake tool, with brush size, roughness and detail sliders.
+- [LakeTool](guide/reference/wonderdraft/LakeTool.md): The lake stamp tool: it previews a random lake shape under the cursor and, on a click, blends it into the freshwater channel of the land mask.
+- [Landmass](guide/reference/wonderdraft/Landmass.md): The land layer of the map: a sprite that shades land, coast and freshwater from a mask image and a ground-colour image.
+- [LandmassBrush](guide/reference/wonderdraft/LandmassBrush.md): The shared base for the land brushes: it tracks the brush image and size, the held button and the pointer path, and calls paint every frame while painting.
+- [LandmassLasso](guide/reference/wonderdraft/LandmassLasso.md): The lasso tool for selecting an area of land, then filling, erasing, cutting, copying, pasting, mirroring, moving, resizing or rotating it.
+- [LandmassLassoPanel](guide/reference/wonderdraft/LandmassLassoPanel.md): The side panel for the landmass lasso, with buttons to fill, erase, cut, copy, paste and mirror the lassoed area.
+- [LandSprite](guide/reference/wonderdraft/LandSprite.md): A symbol placed on the map: a node holding one texture with its radius, layer, colours and outline.
+- [LayersPanel](guide/reference/wonderdraft/LayersPanel.md): The Symbol Layers panel: a switch that enables layers and a row of visibility, lock and name controls for each.
+- [LoadingBar](guide/reference/wonderdraft/LoadingBar.md): The popup with a label and progress bar shown while the game loads or converts something.
+- [MagicLandmassPanel](guide/reference/wonderdraft/MagicLandmassPanel.md): The side panel for the raise landmass brush, with size and roughness sliders.
+- [MeasuringPanel](guide/reference/wonderdraft/MeasuringPanel.md): The side panel for the measuring tool: line colour, tick interval, scale use and area measuring.
+- [MeasuringTool](guide/reference/wonderdraft/MeasuringTool.md): The ruler: the user clicks points on the map and it shows the length, or the enclosed area, in pixels or in map scale units.
+- [MoveLabel](guide/reference/wonderdraft/MoveLabel.md): The label select-and-move tool.
+- [MovePath](guide/reference/wonderdraft/MovePath.md): The path select-and-edit tool.
+- [MoveSprite](guide/reference/wonderdraft/MoveSprite.md): The symbol select-and-edit tool.
+- [MoveSpritePanel](guide/reference/wonderdraft/MoveSpritePanel.md): The side panel for the select and move tool for symbols, trees and mountains.
+- [MoveWindrose](guide/reference/wonderdraft/MoveWindrose.md): The windrose select-and-move tool.
+- [NamingDialog](guide/reference/wonderdraft/NamingDialog.md): A dialog with one text box for naming something.
+- [NewMapDialog](guide/reference/wonderdraft/NewMapDialog.md): The dialog for starting a new map: size, template, theme and asset packs.
+- [NewsDialog](guide/reference/wonderdraft/NewsDialog.md): A window showing a description and a text block, used for community links.
+- [PaintGround](guide/reference/wonderdraft/PaintGround.md): The ground colour brush, which paints or erases colour in the land's ground image and can also recolour or resample the symbols under it.
+- [PaintLandmass](guide/reference/wonderdraft/PaintLandmass.md): The brush that paints land onto the map.
+- [PaintLandmassPanel](guide/reference/wonderdraft/PaintLandmassPanel.md): The side panel for the landmass painting brush, with a single brush size slider.
+- [PaintWater](guide/reference/wonderdraft/PaintWater.md): The water colour brush, which paints or erases a tint on the ocean layer.
+- [PanTool](guide/reference/wonderdraft/PanTool.md): The pan tool, the editor's default tool.
+- [PathPanel](guide/reference/wonderdraft/PathPanel.md): The side panel for the path tool and for editing existing paths: colour, width, roughness, style list and the in-front switch.
+- [PathStyleRadio](guide/reference/wonderdraft/PathStyleRadio.md): A radio button in the path and territory style lists.
+- [PathV2](guide/reference/wonderdraft/PathV2.md): A drawn path on the map: a textured, wobbly line made from a list of points.
+- [PckDirectory](guide/reference/wonderdraft/PckDirectory.md): A read-only stand-in for Godot's Directory that lists the folders inside Wonderdraft's pack files, which Wonderdraft uses to find its built-in asset folders.
+- [PreferencesDialog](guide/reference/wonderdraft/PreferencesDialog.md): The preferences window with general, interface and hotkey settings and UI skins.
+- [QuitSaveDialog](guide/reference/wonderdraft/QuitSaveDialog.md): The dialog that asks whether to save, discard or cancel when closing a map with unsaved changes.
+- [RaiseLandmass](guide/reference/wonderdraft/RaiseLandmass.md): The Raise and Lower brush, which roughens the coast by growing or eroding land near the water level.
+- [Rasterizer](guide/reference/wonderdraft/Rasterizer.md): A viewport used to draw shapes off-screen so their pixels can be read back as an image.
+- [ResizeMapDialog](guide/reference/wonderdraft/ResizeMapDialog.md): The dialog for changing the map's size, with an anchor grid and a choice between scaling and extending.
+- [RiverPanel](guide/reference/wonderdraft/RiverPanel.md): The side panel for the river tool, with size, roughness, meander distance and a fade-in switch.
+- [RiverTool](guide/reference/wonderdraft/RiverTool.md): The tool that draws rivers as meandering freshwater lines with a fading source.
+- [RotationSpinSlider](guide/reference/wonderdraft/RotationSpinSlider.md): A spin slider for angles with a reset button that returns the value to zero.
+- [SaveAtom](guide/reference/wonderdraft/SaveAtom.md): A short-lived node that writes the map to a file on a worker thread, shows the save indicator, and reports any error.
+- [SaveIndicator](guide/reference/wonderdraft/SaveIndicator.md): The small panel that shows a spinner, then a check mark or error mark, while a map saves.
+- [SaveSystem](guide/reference/wonderdraft/SaveSystem.md): Static functions that save and load map files and upgrade older save formats.
+- [Scale](guide/reference/wonderdraft/Scale.md): One scale bar placed on the map, built from boxes, divider lines, numbers and a units label.
+- [ScaleCreator](guide/reference/wonderdraft/ScaleCreator.md): The tool that places the map's scale bar and holds the settings for it.
+- [ScaleCreatorPanel](guide/reference/wonderdraft/ScaleCreatorPanel.md): The side panel for the scale bar: size, segments, colours, number display, font and the Create and Delete buttons.
+- [SelectedArea](guide/reference/wonderdraft/SelectedArea.md): A drag-box overlay used to choose a rectangle of the map, such as the area for a detail map.
+- [SerializedSprite](guide/reference/wonderdraft/SerializedSprite.md): A resource that captures one symbol's state so that undo can recreate it.
+- [SoftNoise](guide/reference/wonderdraft/SoftNoise.md): A noise generator script with an inner class, SoftNoise, offering value, Perlin and simplex noise for a given seed.
+- [SpinSlider](guide/reference/wonderdraft/SpinSlider.md): A slider paired with a number box that stay in sync.
+- [SpriteBrush](guide/reference/wonderdraft/SpriteBrush.md): The symbol brush: places terrain symbols such as trees and buildings, singly or by spraying, and owns the registry of every placed symbol by id.
+- [SpriteButton](guide/reference/wonderdraft/SpriteButton.md): A button in the symbol panel that selects a symbol or symbol set for the brush, with a highlight and optional custom-colour preview.
+- [SpriteEraser](guide/reference/wonderdraft/SpriteEraser.md): The symbol eraser: removes placed symbols under a circular cursor and records the stroke as one undo step.
+- [SpriteEraserPanel](guide/reference/wonderdraft/SpriteEraserPanel.md): The side panel for the symbol eraser, with a brush size slider and filters for symbols, trees and mountains.
+- [SpritePanel](guide/reference/wonderdraft/SpritePanel.md): The side panel for placing symbols, trees and mountains: the picker grid, scale, rotation, set filter, search, layer, custom colours and spray options.
+- [Territory](guide/reference/wonderdraft/Territory.md): A region outline with a translucent fill, drawn from a list of points with optional corner smoothing.
+- [TerritoryPanel](guide/reference/wonderdraft/TerritoryPanel.md): The side panel for the region (territory) tool: colour, border style, width, sorting, inner opacity and smoothing.
+- [TerritoryTool](guide/reference/wonderdraft/TerritoryTool.md): The tool for drawing and editing regions (territories), the coloured, bordered areas that can snap to coastlines.
+- [TerritoryWidget](guide/reference/wonderdraft/TerritoryWidget.md): A helper node attached to each path and region that draws its point handles and its hover outline.
+- [ThemeDialog](guide/reference/wonderdraft/ThemeDialog.md): The dialog for applying a map theme, with checkboxes for which parts of the theme to apply.
+- [TracePanel](guide/reference/wonderdraft/TracePanel.md): The side panel for the trace image: file choice, scale, opacity, rotation, blend mode and draw order.
+- [TraceTool](guide/reference/wonderdraft/TraceTool.md): The tool that shows a reference image over the map for tracing.
+- [UpdateDialog](guide/reference/wonderdraft/UpdateDialog.md): The dialog that tells the user a newer version is available and links to it.
+- [WarlockPanel](guide/reference/wonderdraft/WarlockPanel.md): The panel for the multi-step map generator that creates a landmass from a painted shape and then fills it with ground colour, mountains, trees and settlements.
+- [WarningDialog](guide/reference/wonderdraft/WarningDialog.md): A dialog that shows a warning message with an OK button or Yes and No buttons.
+- [Water](guide/reference/wonderdraft/Water.md): The ocean layer of the map: a sprite that draws the water texture with hue, saturation, value and stain settings, plus an optional painted tint.
+- [WaterColorPanel](guide/reference/wonderdraft/WaterColorPanel.md): The side panel for the water colour brush: brush shape, size, opacity, velocity and a colour palette.
+- [WaterPanel](guide/reference/wonderdraft/WaterPanel.md): The Water panel: hue, saturation, value, stain amount, random mirroring and random offsets of the water texture.
+- [WelcomeDialog](guide/reference/wonderdraft/WelcomeDialog.md): The first-run welcome window with an OK button.
+- [Windrose](guide/reference/wonderdraft/Windrose.md): One compass rose placed on the map, drawn as lines, circles and a fade.
+- [WindrosePanel](guide/reference/wonderdraft/WindrosePanel.md): The side panel for the compass rose: colour, number of directions, width, radii, fade and circles.
+- [WindroseTool](guide/reference/wonderdraft/WindroseTool.md): The tool that places compass roses.
+- [WizardPanel](guide/reference/wonderdraft/WizardPanel.md): The Land Wizard panel that generates a landmass from a pattern, roughness, detail, water level and an optional seed.
+- [ZoomDialog](guide/reference/wonderdraft/ZoomDialog.md): A dialog with one number box for setting the map zoom as a percentage.
+- [Contributing](guide/contributing.md): How to build Cartouche, where its parts live, and how to run its tests.

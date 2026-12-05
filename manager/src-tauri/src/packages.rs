@@ -1,0 +1,590 @@
+pub(crate) use cartouche_core::listing::Release;
+pub(crate) use cartouche_core::net::{
+    copy_capped, http_client, https_url, response, TOTAL_DOWNLOAD_TIME,
+};
+use cartouche_core::{
+    listing::ModSource,
+    manifest::Manifest,
+    net::check_digest,
+    package::{self, StagedMod},
+    settings::Settings,
+    state::StateDir,
+};
+use reqwest::{blocking::Client, Url};
+use serde::{Deserialize, Serialize};
+use std::{fs::File, io::Seek, sync::Mutex, time::Instant};
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "lowercase")]
+pub enum Source {
+    Zip(String),
+    Url(String),
+    /// A community-list entry, by its GitHub `owner/name`.
+    Listed(String),
+}
+
+#[derive(Serialize)]
+pub struct Preview {
+    id: String,
+    name: String,
+    version: String,
+    supported_wonderdraft: Vec<String>,
+    replacing: bool,
+    /// What the user chose: a ZIP path, a ZIP URL or a release manifest URL.
+    source: String,
+    /// The ZIP a release manifest pointed at, when that differs from `source`.
+    download: Option<String>,
+    /// The mod came from the community list.
+    listed: bool,
+    /// Set when the id is already installed from a different source: the
+    /// whole warning, "This replaces <name> from <old> with one from <new>."
+    replaces_source: Option<String>,
+}
+
+/// A staged package and where it came from (recorded on install).
+pub struct Staged {
+    pub package: StagedMod,
+    /// `None` for a local ZIP.
+    pub source: Option<ModSource>,
+}
+
+impl Source {
+    /// What `settings.sources` records for this choice: the listed repo, the
+    /// link as entered (normalised by URL parsing), or nothing for a ZIP.
+    fn recorded(&self, url: &Url) -> Option<ModSource> {
+        match self {
+            Source::Zip(_) => None,
+            Source::Listed(repo) => Some(ModSource::Listed { repo: repo.clone() }),
+            Source::Url(_) => Some(ModSource::Link {
+                url: url.to_string(),
+            }),
+        }
+    }
+}
+
+/// How a source reads in the replace warning.
+fn describe(source: Option<&ModSource>) -> String {
+    match source {
+        Some(ModSource::Listed { repo }) => format!("the community list ({repo})"),
+        Some(ModSource::Link { url }) => url.clone(),
+        None => "a local ZIP".to_string(),
+    }
+}
+
+fn same_source(a: Option<&ModSource>, b: Option<&ModSource>) -> bool {
+    match (a, b) {
+        (Some(ModSource::Listed { repo: a }), Some(ModSource::Listed { repo: b })) => {
+            a.eq_ignore_ascii_case(b)
+        }
+        (a, b) => a == b,
+    }
+}
+
+/// The warning shown when `staged` replaces an installed mod whose recorded
+/// source differs, naming the installed mod. A mod with no recorded source
+/// is "a local ZIP or an unknown source" (it may predate recorded sources);
+/// a local ZIP replacing one gets no warning.
+pub(crate) fn replaces_source(state: &StateDir, staged: &Staged) -> Option<String> {
+    let incoming = &staged.package.manifest;
+    if !staged.package.replacing {
+        return None;
+    }
+    let settings = Settings::load(state).ok()?;
+    let old = settings.sources.get(&incoming.id);
+    let new = staged.source.as_ref();
+    if same_source(old, new) {
+        return None;
+    }
+    let name = cartouche_core::manifest::load(&state.mods().join(&incoming.id))
+        .map_or_else(|_| incoming.name.clone(), |installed| installed.name);
+    let from = match old {
+        Some(_) => describe(old),
+        None => "a local ZIP or an unknown source".to_string(),
+    };
+    Some(format!(
+        "This replaces {name} from {from} with one from {}.",
+        describe(new)
+    ))
+}
+
+/// What to download, and what it must match.
+#[derive(Debug)]
+pub(crate) struct Target {
+    url: Url,
+    /// Lowercase hex SHA-256 of the ZIP (required for a release manifest).
+    sha256: Option<String>,
+    manifest: Option<Manifest>,
+}
+
+impl Target {
+    #[cfg(test)]
+    pub(crate) fn url(&self) -> &Url {
+        &self.url
+    }
+}
+
+/// The package waiting for the user's Install click. The lock is taken only
+/// to start, store, take or discard, never across a download; `ticket`
+/// makes a discard (or a newer fetch) win over a fetch still in flight.
+pub struct Pending<T> {
+    ticket: u64,
+    staged: Option<T>,
+}
+
+impl<T> Default for Pending<T> {
+    fn default() -> Self {
+        Pending {
+            ticket: 0,
+            staged: None,
+        }
+    }
+}
+
+impl<T> Pending<T> {
+    pub fn discard(&mut self) {
+        self.ticket += 1;
+        self.staged = None;
+    }
+
+    pub fn take(&mut self) -> Option<T> {
+        self.staged.take()
+    }
+}
+
+fn poisoned<E>(_: E) -> String {
+    "The manager hit an internal error; restart it.".to_string()
+}
+
+/// Runs `fetch` without holding `pending`, then stores its result unless a
+/// discard or a newer fetch came in meanwhile.
+pub fn fetch_into<T, P>(
+    pending: &Mutex<Pending<T>>,
+    fetch: impl FnOnce() -> Result<(T, P), String>,
+) -> Result<P, String> {
+    let ticket = {
+        let mut guard = pending.lock().map_err(poisoned)?;
+        guard.discard();
+        guard.ticket
+    };
+    let (staged, preview) = fetch()?;
+    let mut guard = pending.lock().map_err(poisoned)?;
+    if guard.ticket != ticket {
+        return Err("The package was closed before it finished loading.".into());
+    }
+    guard.staged = Some(staged);
+    Ok(preview)
+}
+
+/// `prepare` on a plain thread of its own: reqwest's blocking client must
+/// never run on (or be dropped by) a tokio worker, where it panics.
+pub fn prepare_detached(state: StateDir, source: Source) -> Result<(Staged, Preview), String> {
+    std::thread::Builder::new()
+        .name("cartouche-package".into())
+        .spawn(move || prepare(&state, source))
+        .map_err(text)?
+        .join()
+        .unwrap_or_else(|_| Err("Opening the package failed unexpectedly.".into()))
+}
+
+/// `prepare_update` on a plain thread of its own, as `prepare_detached`.
+pub fn prepare_update_detached(
+    state: StateDir,
+    source: Source,
+    id: String,
+) -> Result<(Staged, Preview), String> {
+    std::thread::Builder::new()
+        .name("cartouche-package".into())
+        .spawn(move || prepare_update(&state, source, &id))
+        .map_err(text)?
+        .join()
+        .unwrap_or_else(|_| Err("Opening the package failed unexpectedly.".into()))
+}
+
+/// `prepare` for an update of mod `id`: refuses a package whose mod.json
+/// names another id, so an update can never replace a different mod.
+pub fn prepare_update(
+    state: &StateDir,
+    source: Source,
+    id: &str,
+) -> Result<(Staged, Preview), String> {
+    let (staged, preview) = prepare(state, source)?;
+    let found = &staged.package.manifest.id;
+    if found != id {
+        return Err(format!(
+            "This release is for the mod \"{found}\", not \"{id}\", so it can't update \
+             \"{id}\". Nothing was installed."
+        ));
+    }
+    Ok((staged, preview))
+}
+
+pub fn prepare(state: &StateDir, source: Source) -> Result<(Staged, Preview), String> {
+    let mut listed = false;
+    let mut recorded = None;
+    let (staged, shown, download) = match &source {
+        Source::Zip(path) => {
+            let file = File::open(path).map_err(text)?;
+            (
+                package::stage(state, file).map_err(text)?,
+                path.clone(),
+                None,
+            )
+        }
+        Source::Listed(repo) => {
+            // "Listed" means on the community list, not that the caller said so.
+            let Some(id) = crate::listing::listed_id(state, repo) else {
+                return Err(format!(
+                    "{repo} isn't on the community list. Paste its release link instead."
+                ));
+            };
+            listed = true;
+            let deadline = Instant::now() + TOTAL_DOWNLOAD_TIME;
+            let manifest_url = crate::listing::listed_manifest_url(repo);
+            // The same-repo and same-id checks run on the parsed release,
+            // before any download.
+            let release = crate::listing::latest_manifest_by(repo, deadline)?;
+            let target = listed_target(repo, &id, release)?;
+            let (staged, download) = from_target(state, target, deadline)?;
+            recorded = source.recorded(&manifest_url);
+            (staged, manifest_url.to_string(), Some(download.to_string()))
+        }
+        Source::Url(value) => {
+            let url = https_url(value)?;
+            let (staged, download) = from_url(state, &url)?;
+            let download = (download != url).then(|| download.to_string());
+            recorded = source.recorded(&url);
+            (staged, url.to_string(), download)
+        }
+    };
+    let staged = Staged {
+        package: staged,
+        source: recorded,
+    };
+    let replaces_source = replaces_source(state, &staged);
+    let manifest = &staged.package.manifest;
+    let preview = Preview {
+        id: manifest.id.clone(),
+        name: manifest.name.clone(),
+        version: manifest.version.clone(),
+        supported_wonderdraft: manifest.supported_wonderdraft.clone(),
+        replacing: staged.package.replacing,
+        source: shown,
+        download,
+        listed,
+        replaces_source,
+    };
+    Ok((staged, preview))
+}
+
+/// A source's latest release, as Browse and the update check show it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReleaseInfo {
+    pub version: String,
+    pub supported_wonderdraft: Vec<String>,
+    /// The release's `mod.json` `docs` page, if it names one.
+    pub docs: Option<String>,
+}
+
+impl From<Release> for ReleaseInfo {
+    fn from(release: Release) -> Self {
+        ReleaseInfo {
+            version: release.manifest.version,
+            supported_wonderdraft: release.manifest.supported_wonderdraft,
+            docs: release.manifest.docs,
+        }
+    }
+}
+
+/// Reads a source's latest release manifest: a listed repo's (cached for an
+/// hour), or a pasted release manifest link's, on a plain thread of its own.
+pub fn latest_release(source: &ModSource) -> Result<ReleaseInfo, String> {
+    match source {
+        ModSource::Listed { repo } => crate::listing::latest_manifest(repo).map(ReleaseInfo::from),
+        ModSource::Link { url } => {
+            let url = https_url(url)?;
+            std::thread::Builder::new()
+                .name("cartouche-release".into())
+                .spawn(move || {
+                    let deadline = Instant::now() + TOTAL_DOWNLOAD_TIME;
+                    fetch_release(&http_client()?, &url, deadline)
+                })
+                .map_err(text)?
+                .join()
+                .unwrap_or_else(|_| Err("Reading the release failed unexpectedly.".into()))
+                .map(ReleaseInfo::from)
+        }
+    }
+}
+
+/// Whether a link points straight at a ZIP, so it has no manifest to read.
+pub(crate) fn is_zip_link(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| url.path().to_ascii_lowercase().ends_with(".zip"))
+}
+
+/// A release manifest must name its ZIP and the ZIP's SHA-256, so what gets
+/// installed is bound to what the author published.
+pub(crate) fn release_target(release: Release) -> Result<Target, String> {
+    let sha256 = release.sha256_hex()?;
+    Ok(Target {
+        url: https_url(&release.download)?,
+        sha256: Some(sha256),
+        manifest: Some(release.manifest),
+    })
+}
+
+/// Fetches and parses a release manifest, within `deadline`.
+pub(crate) fn fetch_release(
+    client: &Client,
+    url: &Url,
+    deadline: Instant,
+) -> Result<Release, String> {
+    let mut bytes = Vec::new();
+    copy_capped(
+        response(client, url, deadline)?,
+        &mut bytes,
+        deadline,
+        package::MAX_MANIFEST_BYTES,
+    )
+    .map_err(|error| error.replace("download", "release manifest"))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Use a release mod.json or ZIP URL: {error}"))
+}
+
+/// A listed release's target: the same-repo and same-id checks come first,
+/// so nothing is fetched for a release that points elsewhere or declares
+/// another mod's id (`id` is the list entry's).
+pub(crate) fn listed_target(repo: &str, id: &str, release: Release) -> Result<Target, String> {
+    crate::listing::check_download(repo, &release.download)?;
+    if release.manifest.id != id {
+        return Err(format!(
+            "The latest release in {repo} is for the mod \"{}\", but the community list \
+             lists {repo} as \"{id}\". Nothing was installed.",
+            release.manifest.id
+        ));
+    }
+    release_target(release)
+}
+
+fn from_url(state: &StateDir, url: &Url) -> Result<(StagedMod, Url), String> {
+    let deadline = Instant::now() + TOTAL_DOWNLOAD_TIME;
+    let client = http_client()?;
+    let target = if is_zip_link(url.as_str()) {
+        Target {
+            url: url.clone(),
+            sha256: None,
+            manifest: None,
+        }
+    } else {
+        release_target(fetch_release(&client, url, deadline)?)?
+    };
+    download_target(state, &client, target, deadline)
+}
+
+/// Downloads a ready `Target` (a listed release) within the install's one deadline.
+fn from_target(
+    state: &StateDir,
+    target: Target,
+    deadline: Instant,
+) -> Result<(StagedMod, Url), String> {
+    download_target(state, &http_client()?, target, deadline)
+}
+
+fn download_target(
+    state: &StateDir,
+    client: &Client,
+    target: Target,
+    deadline: Instant,
+) -> Result<(StagedMod, Url), String> {
+    let body = response(client, &target.url, deadline)?;
+    let staged = stage_download(state, body, &target, deadline)?;
+    Ok((staged, target.url))
+}
+
+/// Stages a downloaded ZIP once it matches the release's sha256 and its
+/// mod.json the release manifest (when the target has them).
+fn stage_download(
+    state: &StateDir,
+    body: impl std::io::Read,
+    target: &Target,
+    deadline: Instant,
+) -> Result<StagedMod, String> {
+    let mut zip = tempfile::tempfile().map_err(text)?;
+    let (_, digest) = copy_capped(body, &mut zip, deadline, package::MAX_ARCHIVE_BYTES)?;
+    check_digest(target.sha256.as_deref(), &digest)?;
+    zip.rewind().map_err(text)?;
+    let staged = package::stage(state, zip).map_err(text)?;
+    if target
+        .manifest
+        .as_ref()
+        .is_some_and(|manifest| *manifest != staged.manifest)
+    {
+        return Err("The ZIP's mod.json does not match the release manifest.".into());
+    }
+    Ok(staged)
+}
+
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Write};
+
+    const HELLO_MOD: &str = r#"{"id":"hello","name":"Hello","version":"1","entry":"main.gd","supported_wonderdraft":["1.1.8.2"]}"#;
+
+    fn hello_zip(manifest: &str) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("mod.json", options).unwrap();
+        zip.write_all(manifest.as_bytes()).unwrap();
+        zip.start_file("main.gd", options).unwrap();
+        zip.write_all(b"extends Node").unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn target(sha256: Option<String>, manifest: &str) -> Target {
+        Target {
+            url: Url::parse("https://example.com/hello.zip").unwrap(),
+            sha256,
+            manifest: Some(serde_json::from_str(manifest).unwrap()),
+        }
+    }
+
+    fn sha256(bytes: &[u8]) -> String {
+        let far = Instant::now() + std::time::Duration::from_secs(30);
+        let (_, digest) =
+            cartouche_core::net::copy_capped(bytes, &mut std::io::sink(), far, u64::MAX).unwrap();
+        cartouche_core::net::hex(&digest)
+    }
+
+    /// The checks after a download, without the network: the ZIP must match
+    /// the release's sha256, and its mod.json the release manifest.
+    #[test]
+    fn a_download_must_match_the_release_digest_and_manifest() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = StateDir::at(temp.path().join("state"));
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        let zip = hello_zip(HELLO_MOD);
+
+        let staged = stage_download(
+            &state,
+            &zip[..],
+            &target(Some(sha256(&zip)), HELLO_MOD),
+            deadline,
+        );
+        assert_eq!(staged.unwrap().manifest.id, "hello");
+
+        let wrong = "0".repeat(64);
+        let error = stage_download(&state, &zip[..], &target(Some(wrong), HELLO_MOD), deadline)
+            .err()
+            .unwrap();
+        assert!(error.contains("sha256"), "{error}");
+
+        let other = HELLO_MOD.replace("\"version\":\"1\"", "\"version\":\"2\"");
+        let error = stage_download(
+            &state,
+            &zip[..],
+            &target(Some(sha256(&zip)), &other),
+            deadline,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            error.contains("does not match the release manifest"),
+            "{error}"
+        );
+        assert!(!state.mods().join("hello").exists());
+    }
+
+    #[test]
+    fn release_manifest_reuses_the_author_contract() {
+        let value = r#"{
+            "id":"hello","name":"Hello","version":"1","entry":"main.gd",
+            "supported_wonderdraft":["1.1.8.2"],"download":"https://example.com/hello.zip"
+        }"#;
+        let release: Release = serde_json::from_str(value).unwrap();
+        assert_eq!(release.manifest.id, "hello");
+        assert_eq!(release.download, "https://example.com/hello.zip");
+    }
+
+    const HELLO: &str = r#""id":"hello","name":"Hello","version":"1","entry":"main.gd",
+            "supported_wonderdraft":["1.1.8.2"],"download":"https://cdn.example.net/hello.zip""#;
+
+    fn release(extra: &str) -> Release {
+        serde_json::from_str(&format!("{{{HELLO}{extra}}}")).unwrap()
+    }
+
+    #[test]
+    fn release_manifest_without_sha256_is_refused() {
+        let error = release_target(release("")).unwrap_err();
+        assert!(error.contains("sha256"), "{error}");
+    }
+
+    #[test]
+    fn release_manifest_with_a_malformed_sha256_is_refused() {
+        let error = release_target(release(r#","sha256":"abc123""#)).unwrap_err();
+        assert!(error.contains("sha256"), "{error}");
+    }
+
+    #[test]
+    fn release_manifest_binds_the_download_url_and_digest() {
+        let digest = "AB".repeat(32);
+        let target = release_target(release(&format!(r#","sha256":"{digest}""#))).unwrap();
+        assert_eq!(target.url.as_str(), "https://cdn.example.net/hello.zip");
+        assert_eq!(target.sha256, Some("ab".repeat(32)));
+        assert_eq!(target.manifest.unwrap().id, "hello");
+    }
+
+    #[test]
+    fn a_url_install_inside_an_async_runtime_returns_an_error_not_a_panic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = StateDir::at(tmp.path().join("state"));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(async {
+            prepare_detached(state, Source::Url("https://127.0.0.1:9/mod.zip".into()))
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn the_pending_lock_is_free_during_a_fetch_and_a_discard_wins() {
+        let pending = Mutex::new(Pending::<String>::default());
+        let result = fetch_into(&pending, || {
+            let mut guard = pending
+                .try_lock()
+                .expect("pending lock held during the fetch");
+            guard.discard();
+            drop(guard);
+            Ok(("staged".to_string(), 1))
+        });
+        assert!(result.is_err());
+        assert!(pending.lock().unwrap().take().is_none());
+    }
+
+    #[test]
+    fn a_finished_fetch_is_stored_for_install() {
+        let pending = Mutex::new(Pending::<String>::default());
+        assert_eq!(
+            fetch_into(&pending, || Ok(("staged".to_string(), 1))),
+            Ok(1)
+        );
+        assert_eq!(pending.lock().unwrap().take(), Some("staged".to_string()));
+        assert_eq!(pending.lock().unwrap().take(), None);
+    }
+
+    #[test]
+    fn a_newer_fetch_replaces_an_older_one() {
+        let pending = Mutex::new(Pending::<String>::default());
+        let result = fetch_into(&pending, || {
+            assert_eq!(fetch_into(&pending, || Ok(("newer".to_string(), 2))), Ok(2));
+            Ok(("older".to_string(), 1))
+        });
+        assert!(result.is_err());
+        assert_eq!(pending.lock().unwrap().take(), Some("newer".to_string()));
+    }
+}

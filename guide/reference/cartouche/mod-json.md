@@ -1,0 +1,104 @@
+# mod.json
+
+Every field of a mod's manifest, the rule it must follow, and the error you get when it doesn't.
+
+## Description
+
+Every mod has a `mod.json` at the root of its folder. Cartouche reads it
+when it lists mods, when it installs a ZIP, and in `cartouche validate`.
+A manifest that breaks a rule refuses the whole mod, with the error shown
+below. Fields Cartouche does not know are ignored.
+
+```json
+{
+  "app": "wonderdraft",
+  "id": "grid-helper",
+  "name": "Grid helper",
+  "version": "1.2.0",
+  "entry": "main.gd",
+  "supported_wonderdraft": ["1.1.8.2"],
+  "icon": "icon.png",
+  "repo": "someone/grid-helper",
+  "docs": "https://example.com/grid-helper"
+}
+```
+
+## Fields
+
+| Field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `app` | String | no | The app the mod is for: `wonderdraft` (any case). A mod without it is a Wonderdraft mod. |
+| `id` | String | yes | 2 to 40 characters: lowercase letters, digits and `-`, starting with a letter or digit. The mod's folder must have this name. |
+| `name` | String | yes | 1 to 80 characters. Shown in the manager and the Mods menu. |
+| `version` | String | yes | Not empty. Any scheme; Cartouche compares release versions as `X.Y.Z` when it checks for updates. |
+| `entry` | String | yes | The entry script: a relative path with `/` separators, ending in `.gd`, with no `..`, `.`, drive, colon or leading slash. The file must exist. |
+| `supported_wonderdraft` | Array of String | yes | The Wonderdraft versions you have tested, such as `["1.1.8.2"]`. |
+| `icon` | String | no | A PNG inside the mod's folder, with the same path rules as `entry` but ending in `.png`. Shown in the manager and in Wonderdraft. A square 64×64 image works best. |
+| `repo` | String | no | A GitHub repository as `owner/name`. The manager links to it. |
+| `docs` | String | no | An `https://` page with your mod's documentation, with no user name or password and no spaces around it. |
+
+A release `mod.json`, the copy you attach to a release next to the ZIP, has
+two more fields. See [Sharing your mod](../../getting-started/sharing.md).
+
+| Field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `download` | String | yes, in a release manifest | The `https://` address of the release ZIP. |
+| `sha256` | String | yes, in a release manifest | The ZIP's SHA-256 as 64 hex digits. |
+
+## Errors
+
+| Error | Cause |
+| --- | --- |
+| `mod.json is missing` | There is no `mod.json` in the folder. |
+| `mod.json is not valid: ...` | It is not JSON, or a required field is missing or of the wrong type. The rest of the message says which. |
+| `folder name "x" does not match id "y"` | The folder is not named after the id. `cartouche validate` gives only a note for this, since a checkout may have any name. |
+| `id must match ^[a-z0-9][a-z0-9-]{1,39}$` | The id breaks the rule above. |
+| `name must be 1 to 80 characters` | The name is empty or too long. |
+| `version must not be empty` | The version is `""`. |
+| `bad entry: "x": <why>` | The entry path breaks a rule: `empty`, `backslash`, `leading slash`, `drive or colon`, `not a .gd file`, `empty path segment` or `dot segment`. |
+| `entry file not found` | The entry path is fine, but there is no such file. |
+| `repo must be a GitHub owner/name, such as someone/my-mod` | `repo` is not two parts of letters, digits, `-`, `_` and `.`. |
+| `docs must be an https:// address without credentials` | `docs` is not a plain `https://` address. |
+| `this mod is for "x": Cartouche runs Wonderdraft mods` | `app` names something other than `wonderdraft`. |
+| `bad icon: "x": <why>` | The icon path breaks a rule, as for `entry`; `not a .png file` if it doesn't end in `.png`. |
+| `non-ASCII path in mod folder: x` | A file or folder name in the mod has a character outside ASCII. Rename it. |
+| `The release manifest needs "sha256": the ZIP's SHA-256 as 64 hex digits.` | A release manifest without a usable `sha256`. |
+
+## Warnings
+
+These don't refuse the mod. It runs without an icon, and the problem shows
+on the mod's details in the manager, in `cartouche validate`
+(`warning: ...`) and in `loader.log`.
+
+| Warning | Cause |
+| --- | --- |
+| `icon x.png not found` | There is no such file. |
+| `icon x.png is larger than 256 KB` | Keep icons small: 64×64 is plenty. |
+| `icon x.png is not a PNG` | The file doesn't start like a PNG. |
+| `icon x.png is not an image Godot can read` | In `loader.log`: Wonderdraft couldn't read it. |
+
+## The folder
+
+- Every file and folder name in the mod must be ASCII.
+- Version-control folders (`.git`, `.hg`, `.svn` and the like) are skipped,
+  both in `cartouche validate` and when Cartouche installs a ZIP.
+- In a ZIP, `mod.json` must be at the root or inside one top folder.
+- Cartouche refuses a package that contains a file named `Wonderdraft.exe`
+  or `Wonderdraft.pck`.
+
+## When a mod runs
+
+Cartouche plans a mod for a start only if it is turned on and the running
+Wonderdraft version is in `supported_wonderdraft`. If the version isn't
+listed, the mod stays off and shows as unsupported. The user can choose
+**Force** to try it anyway, for that one Wonderdraft version. After a
+Wonderdraft update, list the new version once you have tested it, and
+publish a new release.
+
+Check a mod before you share it:
+
+```
+cartouche validate path\to\grid-helper
+```
+
+The rules on this page come from Cartouche's own tests.

@@ -1,0 +1,14 @@
+{
+  "$schema": "../ui/node_modules/@tauri-apps/cli/config.schema.json",
+  "build": {
+    "beforeBuildCommand": {
+      "script": "cargo build --release -p cartouche-cli && node scripts/sidecar.mjs && npm run build",
+      "cwd": "../ui"
+    }
+  },
+  "bundle": {
+    "externalBin": [
+      "binaries/cartouche"
+    ]
+  }
+}

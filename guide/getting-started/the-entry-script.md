@@ -1,0 +1,114 @@
+# The entry script
+
+How Cartouche starts your mod's script, in what order, and what it hands you.
+
+## The shape
+
+```gdscript
+extends Node
+
+var _info = {}
+
+
+func _cartouche_init(info):
+	_info = info
+
+
+func _ready():
+	print("my-mod started in ", _info["mod_dir"])
+```
+
+The script named by `entry` in `mod.json` must extend `Node` (or a class
+that extends it, such as `Node2D` or `Control`). Cartouche makes exactly one
+instance at each Wonderdraft start.
+
+## The order
+
+1. Cartouche makes your node with `new()`. Your `_init`, if you have one,
+   runs now. Keep it trivial.
+2. Cartouche calls `_cartouche_init(info)`, if you have it. See
+   [info](../reference/cartouche/info.md) for the keys.
+3. Cartouche adds your node to the tree as `/root/Cartouche/<your id>`, so
+   `_ready` runs.
+4. Then the next mod in the plan starts.
+
+Cartouche defers each mod's start to the end of Wonderdraft's first frame,
+so the editor scene (`/root/Editor`) has normally been added by then. No map
+is open yet, though: Wonderdraft shows its start screen. Anything that needs
+a map has to wait for one:
+
+```gdscript
+func _ready():
+	set_process(true)
+
+
+func _process(delta):
+	var splash = get_node("/root/Editor/SplashContainer") if has_node("/root/Editor/SplashContainer") else null
+	if splash != null and not splash.visible:
+		set_process(false)
+		_on_map_open()
+
+
+func _on_map_open():
+	print("my-mod: a map is open")
+```
+
+The start screen being hidden when a map is open was verified in
+Wonderdraft 1.1.8.2 on 2026-11-29. That editor nodes exist when your mod
+starts is untested in Wonderdraft itself. Check with `has_node` first.
+For more ways to react to maps, see
+[Reacting to map open and save](../tutorials/reacting-to-map-open-and-save.md).
+
+> **Note:** Wonderdraft rebuilds its editor scene when it opens a map. Your
+> own node lives under `/root/Cartouche`, so it stays. Nodes of the editor
+> that you found earlier are gone. Look them up again when you need them.
+
+## Declining to start
+
+If `_cartouche_init` finds that the mod can't work here, return `false`:
+
+```gdscript
+func _cartouche_init(info):
+	if not has_node("/root/global"):
+		print("my-mod: Wonderdraft's globals are missing; not starting")
+		return false
+```
+
+Cartouche frees your node and records **failed: startup declined**, which
+users see in the **Mods** menu and in the manager. Any other return value,
+or none, means carry on.
+
+## When a mod fails
+
+If your script has an error, Godot prints it and the function stops.
+Cartouche notices that the mod didn't finish starting. It records
+**failed: did not finish**, shows that in the **Mods** menu, and goes on
+with the next mod. One mod's error does not stop the others.
+
+## Where to keep state
+
+- Settings the user picks: a [panel](../tutorials/a-settings-panel.md)
+  remembers them for you.
+- Anything else: files in `info["data_dir"]`. See
+  [Saving mod data](../tutorials/saving-mod-data.md).
+- Never write into your own mod folder. Cartouche checks that folder before
+  each start, and a mod whose files changed is skipped.
+
+## Godot 3.0 GDScript
+
+Wonderdraft runs Godot 3.0, which is older than most Godot tutorials. In
+particular:
+
+| Newer Godot | Godot 3.0 |
+| --- | --- |
+| `var x := 1` | `var x = 1` |
+| `func f() -> int:` | `func f():` |
+| `var x: int = 1` | `var x = 1` |
+| `d.get("key", 0)` | `d["key"] if d.has("key") else 0` |
+| `Crypto`, `OpenSimplexNoise` | not available (Wonderdraft has its own noise; see [Engine classes](../reference/engine-classes.md)) |
+
+`seed` is a reserved name in 3.0, so don't name a variable `seed`. Use
+`tab` indentation, as Wonderdraft's own scripts do.
+
+The [Godot 3.0 class reference](https://docs.godotengine.org/en/3.0/classes/)
+is the right one to read.
