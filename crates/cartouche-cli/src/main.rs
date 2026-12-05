@@ -138,6 +138,13 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Done {
+    // Commands that read no state run without one: the community list's
+    // check runs on a Linux runner with no USERPROFILE.
+    match &cli.command {
+        Command::Validate { dir } => return validate(dir),
+        Command::CheckListing { repo, id } => return check_listing(repo, id.as_deref()),
+        _ => {}
+    }
     let state = state_dir(cli.state_dir.as_deref())?;
     let exe = cli.exe.as_deref();
     match cli.command {
@@ -191,33 +198,13 @@ fn run(cli: Cli) -> Done {
             println!("{}", hash::mod_hash(&dir).map_err(refused)?);
             Ok(())
         }
-        Command::Validate { dir } => {
-            // The manifest first, then the files a package would hold:
-            // version-control metadata is left out, as a ZIP leaves it out.
-            let dir = absolute(&dir);
-            let manifest = manifest::check_package(&dir).map_err(refused)?;
-            let digest = hash::package_hash(&dir).map_err(refused)?;
-            println!(
-                "{} {}: package checks passed ({digest})",
-                manifest.id, manifest.version
-            );
-            if let Some(folder) = manifest::folder_mismatch(&dir, &manifest) {
-                println!(
-                    "note: the folder is named {folder:?}; installed, it is named {:?} after the id \
-                     (a ZIP may hold it under any one top-level folder).",
-                    manifest.id
-                );
-            }
-            if let Err(problem) = manifest::icon_bytes(&dir, &manifest) {
-                println!("warning: {problem} (the mod runs without an icon)");
-            }
-            Ok(())
-        }
         Command::RestartAfterExit { pid, nonce } => {
             restart::after_exit(&state, pid, nonce).map_err(refused)
         }
         Command::RefreshList => refresh_list(&state, exe),
-        Command::CheckListing { repo, id } => check_listing(&repo, id.as_deref()),
+        Command::Validate { .. } | Command::CheckListing { .. } => {
+            unreachable!("run before the state folder")
+        }
         Command::Plan => {
             let settings = Settings::load(&state).map_err(refused)?;
             let fp = need_fingerprint(exe, &settings)?;
@@ -284,6 +271,30 @@ fn remove_with(
     }
     if removed.data_error.is_some() {
         return Err(Fail::Printed);
+    }
+    Ok(())
+}
+
+/// Checks a mod folder before it is shared. Reads no state.
+fn validate(dir: &Path) -> Done {
+    // The manifest first, then the files a package would hold:
+    // version-control metadata is left out, as a ZIP leaves it out.
+    let dir = absolute(dir);
+    let manifest = manifest::check_package(&dir).map_err(refused)?;
+    let digest = hash::package_hash(&dir).map_err(refused)?;
+    println!(
+        "{} {}: package checks passed ({digest})",
+        manifest.id, manifest.version
+    );
+    if let Some(folder) = manifest::folder_mismatch(&dir, &manifest) {
+        println!(
+            "note: the folder is named {folder:?}; installed, it is named {:?} after the id \
+             (a ZIP may hold it under any one top-level folder).",
+            manifest.id
+        );
+    }
+    if let Err(problem) = manifest::icon_bytes(&dir, &manifest) {
+        println!("warning: {problem} (the mod runs without an icon)");
     }
     Ok(())
 }

@@ -602,3 +602,47 @@ fn validate_warns_about_a_missing_icon() {
         "{stdout}"
     );
 }
+
+/// `cartouche` with no state folder and no profile, as on a Linux CI runner:
+/// no `--state-dir`, `CARTOUCHE_STATE_DIR` or `USERPROFILE`.
+fn cartouche_without_profile(args: &[&str], env: &[(&str, &Path)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cartouche"));
+    command
+        .args(args)
+        .env_remove("CARTOUCHE_STATE_DIR")
+        .env_remove("USERPROFILE")
+        .env_remove("CARTOUCHE_LIST_URL")
+        .env_remove("CARTOUCHE_CHECK_OFFLINE_DIR");
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command.output().unwrap()
+}
+
+/// The community list's check runs `check-listing` on a Linux runner, where
+/// USERPROFILE is unset; it reads no state, so it must not need any.
+#[cfg(debug_assertions)]
+#[test]
+fn check_listing_needs_no_state_folder() {
+    let release = release_dir(&[], DOWNLOAD);
+    let out = cartouche_without_profile(
+        &["check-listing", "x/hello", "--id", "hello"],
+        &[("CARTOUCHE_CHECK_OFFLINE_DIR", release.path())],
+    );
+    ok(&out);
+    assert!(stdout(&out).contains("passed"), "{}", stdout(&out));
+}
+
+/// A mod author checks a folder before sharing it: no state is read.
+#[test]
+fn validate_needs_no_state_folder() {
+    let (_tmp, state, _exe) = setup();
+    let dir = state.join("mods").join("good");
+    let out = cartouche_without_profile(&["validate", dir.to_str().unwrap()], &[]);
+    ok(&out);
+    assert!(
+        stdout(&out).contains("package checks passed"),
+        "{}",
+        stdout(&out)
+    );
+}
