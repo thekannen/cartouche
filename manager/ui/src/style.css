@@ -688,6 +688,17 @@ dialog::backdrop {
   background: var(--notice-bg);
 }
 
+#mod-preview strong {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.preview-line {
+  display: grid;
+  grid-template-columns: 80px 1fr;
+  gap: 8px;
+}
+
 #mod-preview.warn-text {
   border-left-color: var(--warn);
   background: var(--warn-bg);

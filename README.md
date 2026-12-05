@@ -32,6 +32,17 @@ Megasploot or Tailwind Games, LLC.
 
 Windows, with your own copy of Wonderdraft.
 
+> **Windows only, for now.**
+>
+> - **Linux:** not yet. The loader has run with Linux Wonderdraft in our
+>   own tests, but the manager that installs it is a Windows program. The
+>   `cartouche-linux-x64` file on the release page is for the community
+>   mod list's automatic checks, not for installing mods.
+> - **macOS:** not supported. Any mod loader for Wonderdraft has to start
+>   from a settings file placed beside Wonderdraft's program, and on macOS
+>   that folder is inside the signed app. Cartouche never changes
+>   Wonderdraft itself, so on a Mac there is nowhere for it to go.
+
 1. **Download** the latest `cartouche-<version>-windows-x64.zip` from
    [Releases](https://github.com/thekannen/cartouche/releases/latest).
 2. **Unzip it** somewhere you keep programs, such as `C:\Tools\Cartouche`.

@@ -91,13 +91,21 @@ pub struct Row {
     pub problem: Option<String>,
     /// The loader's outcome for this mod at the last start.
     pub last_start: Option<String>,
-    /// `listed` | `link` | `local`: where it was installed from.
-    pub source_label: String,
+    /// Where it was installed from: `Browse`, `GitHub link`, `Web link`,
+    /// `ZIP file · <name>` or `Added by hand`.
+    pub installed_from: String,
+    /// How it ran, read with its switch: `loaded` | `forced` | `next-start`
+    /// | `skipped` | `failed` | `off-loaded` | `off`.
+    pub run_state: String,
+    /// Why it was skipped or failed at the last start.
+    pub run_detail: Option<String>,
     /// The community list removed it: the reason. It can't be switched on.
     pub blocked: Option<String>,
     /// Its GitHub `owner/name`: where it was installed from, else its
     /// `mod.json` `repo`.
     pub repo: Option<String>,
+    /// The host `repo` is on (`GitHub`, the only one for now).
+    pub repo_host: Option<String>,
     /// Its `mod.json` `docs` page (`https://`, checked when the mod loads).
     pub docs: Option<String>,
     /// Its `mod.json` icon as a `data:image/png;base64,` URL.
@@ -609,6 +617,15 @@ fn row(r: &ModRow, settings: &Settings, last: Option<&LastRun>, mods_dir: &Path)
         RowStatus::Blocked { reason } => Some(reason.clone()),
         _ => None,
     };
+    let last_start = last
+        .and_then(|l| l.mods.iter().find(|m| m.id == r.id))
+        .map(|m| m.outcome.clone());
+    // Only a planned or forced mod starts next time; the status chip says
+    // why any other one doesn't.
+    let starts = matches!(status, "planned" | "forced");
+    let (run_state, run_detail) = run_state(starts, last_start.as_deref());
+    let repo = core_listing::source_repo(settings.sources.get(&r.id))
+        .or_else(|| manifest.and_then(|m| m.repo.clone()));
     Row {
         id: r.id.clone(),
         name: manifest
@@ -625,21 +642,58 @@ fn row(r: &ModRow, settings: &Settings, last: Option<&LastRun>, mods_dir: &Path)
         can_force: matches!(r.status, RowStatus::Unsupported { .. }),
         forced_for: settings.forced.get(&r.id).cloned(),
         problem: r.problem.clone(),
-        last_start: last
-            .and_then(|l| l.mods.iter().find(|m| m.id == r.id))
-            .map(|m| m.outcome.clone()),
-        source_label: match settings.sources.get(&r.id) {
-            Some(ModSource::Listed { .. }) => "listed",
-            Some(ModSource::Link { .. }) => "link",
-            None => "local",
-        }
-        .to_string(),
+        last_start: last_start.clone(),
+        installed_from: installed_from(settings.sources.get(&r.id)),
+        run_state: run_state.to_string(),
+        run_detail,
         blocked,
-        repo: core_listing::source_repo(settings.sources.get(&r.id))
-            .or_else(|| manifest.and_then(|m| m.repo.clone())),
+        repo_host: repo.as_ref().map(|_| "GitHub".to_string()),
+        repo,
         docs: manifest.and_then(|m| m.docs.clone()),
         icon,
         icon_problem,
+    }
+}
+
+/// Where a mod was installed from, as the details panel says it.
+fn installed_from(source: Option<&ModSource>) -> String {
+    match source {
+        Some(ModSource::Listed { .. }) => "Browse".to_string(),
+        Some(link @ ModSource::Link { .. }) => {
+            if core_listing::source_repo(Some(link)).is_some() {
+                "GitHub link".to_string()
+            } else {
+                "Web link".to_string()
+            }
+        }
+        Some(ModSource::Zip { file }) => format!("ZIP file · {file}"),
+        // The command line never installs mods, so nothing recorded means a
+        // folder copied into the mods folder.
+        None => "Added by hand".to_string(),
+    }
+}
+
+/// How a mod ran, read with whether it starts next time: the state and,
+/// for `skipped` or `failed`, the reason.
+fn run_state(starts: bool, outcome: Option<&str>) -> (&'static str, Option<String>) {
+    let loaded = matches!(outcome, Some("started" | "forced"));
+    if !starts {
+        return (if loaded { "off-loaded" } else { "off" }, None);
+    }
+    match outcome {
+        None => ("next-start", None),
+        Some("started") => ("loaded", None),
+        Some("forced") => ("forced", None),
+        Some(other) => {
+            let (kind, why) = other.split_once(": ").unwrap_or((other, ""));
+            let why = (!why.is_empty()).then(|| why.to_string());
+            match kind {
+                "skipped" => ("skipped", why),
+                "failed" => ("failed", why),
+                // An outcome this build doesn't know: shown whole.
+                _ => ("failed", Some(other.to_string())),
+            }
+        }
     }
 }
 
@@ -788,7 +842,12 @@ pub fn update_candidates(ctx: &Ctx) -> Result<Candidates, String> {
         .into_iter()
         .filter_map(|r| {
             let source = settings.sources.get(&r.id)?.clone();
-            if matches!(&source, ModSource::Link { url } if packages::is_zip_link(url)) {
+            let no_manifest = match &source {
+                ModSource::Link { url } => packages::is_zip_link(url),
+                ModSource::Zip { .. } => true,
+                ModSource::Listed { .. } => false,
+            };
+            if no_manifest {
                 return None;
             }
             Some(Candidate {
@@ -844,9 +903,9 @@ pub fn update_source(ctx: &Ctx, id: &str) -> Result<packages::Source, String> {
             Ok(packages::Source::Url(url.clone()))
         }
         // A ZIP link has no release manifest, so no sha256 or version to check.
-        Some(ModSource::Link { .. }) | None => Err(format!(
-            "{id} was installed from a local ZIP (or before Cartouche recorded sources), so \
-             there is nowhere to update it from. Install the new version from its ZIP or link."
+        Some(ModSource::Link { .. } | ModSource::Zip { .. }) | None => Err(format!(
+            "{id} was installed from a ZIP file or copied in by hand, so there is nowhere to \
+             update it from. Install the new version from its ZIP or link."
         )),
     }
 }
@@ -1046,7 +1105,7 @@ pub fn open_developer_logs(ctx: &Ctx) -> Result<(), String> {
     (ctx.open)(run.root())
 }
 
-/// Installs a staged package and records its source (none for a local ZIP).
+/// Installs a staged package and records its source (a ZIP by its file name).
 /// An update keeps the mod's on/off setting and its data folder.
 pub fn install_mod(ctx: &Ctx, staged: Staged) -> Answer {
     let mut settings = load(ctx)?;
@@ -1493,7 +1552,7 @@ mod tests {
         assert_eq!(packages::replaces_source(&c.state, &s), None, "new install");
         let o = install_mod(&c, s).unwrap();
         assert_eq!(load(&c).unwrap().sources.get("alpha"), Some(&listed("x/a")));
-        assert_eq!(o.rows[0].source_label, "listed");
+        assert_eq!(o.rows[0].installed_from, "Browse");
 
         // The same source in another case is no change.
         let s = staged(&w, &c, "alpha", "1.1", Some(listed("X/A")));
@@ -1512,27 +1571,34 @@ mod tests {
         );
         let o = install_mod(&c, s).unwrap();
         assert_eq!(load(&c).unwrap().sources.get("alpha"), Some(&link));
-        assert_eq!(o.rows[0].source_label, "link");
+        assert_eq!(o.rows[0].installed_from, "Web link");
 
-        // A local ZIP through the real preview: warned, and the source is dropped.
+        // A local ZIP through the real preview: warned, and its file name is
+        // recorded (never its path).
         let (s, preview) =
             packages::prepare(&c.state, packages::Source::Zip(mod_zip(&w, "alpha", "1.2")))
                 .unwrap();
         let preview = serde_json::to_value(&preview).unwrap();
         assert_eq!(
             preview["replaces_source"],
-            "This replaces Mod alpha from https://example.com/a/mod.json with one from a local ZIP."
+            "This replaces Mod alpha from https://example.com/a/mod.json with one from a ZIP \
+             file (alpha-1.2.zip)."
         );
         let o = install_mod(&c, s).unwrap();
-        assert!(!load(&c).unwrap().sources.contains_key("alpha"));
-        assert_eq!(o.rows[0].source_label, "local");
+        assert_eq!(
+            load(&c).unwrap().sources.get("alpha"),
+            Some(&ModSource::Zip {
+                file: "alpha-1.2.zip".into()
+            })
+        );
+        assert_eq!(o.rows[0].installed_from, "ZIP file · alpha-1.2.zip");
         assert_eq!(o.rows[0].version.as_deref(), Some("1.2"));
 
         // ZIP over ZIP: no warning.
         let s = staged(&w, &c, "alpha", "1.3", None);
         assert_eq!(packages::replaces_source(&c.state, &s), None);
 
-        // No recorded source, then a listed one: warned, naming the
+        // A ZIP, then a listed one: warned, naming the
         // installed mod (its mod.json), not the incoming package.
         let installed = w.state.join("mods").join("alpha").join("mod.json");
         let text = fs::read_to_string(&installed)
@@ -1543,8 +1609,8 @@ mod tests {
         assert_eq!(
             packages::replaces_source(&c.state, &s).as_deref(),
             Some(
-                "This replaces Old Alpha from a local ZIP or an unknown source with one from \
-                 the community list (x/a)."
+                "This replaces Old Alpha from a ZIP file (alpha-1.2.zip) with one from the \
+                 community list (x/a)."
             )
         );
     }
@@ -1926,10 +1992,24 @@ mod tests {
         assert_eq!(fs::read_to_string(data.join("notes.txt")).unwrap(), "kept");
         assert_eq!(plan_ids(&w), ["hello"]);
 
-        // A mod from a local ZIP has no source to update from.
-        install_mod(&c, staged(&w, &c, "local", "1.0", None)).unwrap();
+        // A mod from a ZIP file has no source to update from, and no offer.
+        let zip = ModSource::Zip {
+            file: "local-1.0.zip".into(),
+        };
+        install_mod(&c, staged(&w, &c, "local", "1.0", Some(zip))).unwrap();
         let error = update_source(&c, "local").unwrap_err();
-        assert!(error.contains("local ZIP"), "{error}");
+        assert!(error.contains("from a ZIP file"), "{error}");
+        assert!(!update_candidates(&c)
+            .unwrap()
+            .mods
+            .iter()
+            .any(|m| m.id == "local"));
+        // One copied in by hand: the same.
+        install_mod(&c, staged(&w, &c, "byhand", "1.0", None)).unwrap();
+        assert_eq!(
+            update_source(&c, "byhand").unwrap_err(),
+            error.replacen("local", "byhand", 1)
+        );
         // A ZIP link has no sha256 or version to check: refused the same way.
         install_mod(
             &c,
@@ -1950,6 +2030,67 @@ mod tests {
             "the same text as a local ZIP"
         );
         assert!(update_source(&c, "../x").is_err());
+    }
+
+    #[test]
+    fn row_says_where_it_came_from() {
+        let link = |url: &str| ModSource::Link { url: url.into() };
+        assert_eq!(installed_from(Some(&listed("x/a"))), "Browse");
+        assert_eq!(
+            installed_from(Some(&link(
+                "https://github.com/x/a/releases/latest/download/mod.json"
+            ))),
+            "GitHub link"
+        );
+        assert_eq!(
+            installed_from(Some(&link("https://example.com/m.zip"))),
+            "Web link"
+        );
+        assert_eq!(
+            installed_from(Some(&ModSource::Zip {
+                file: "a-1.zip".into()
+            })),
+            "ZIP file · a-1.zip"
+        );
+        assert_eq!(installed_from(None), "Added by hand");
+    }
+
+    #[test]
+    fn row_names_the_repo_host() {
+        let w = world();
+        let c = ctx(&w);
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        let o = install_mod(&c, staged(&w, &c, "alpha", "1.0", Some(listed("x/a")))).unwrap();
+        assert_eq!(o.rows[0].repo.as_deref(), Some("x/a"));
+        assert_eq!(o.rows[0].repo_host.as_deref(), Some("GitHub"));
+        let o = install_mod(&c, staged(&w, &c, "beta", "1.0", None)).unwrap();
+        let beta = o.rows.iter().find(|r| r.id == "beta").unwrap();
+        assert_eq!(beta.repo, None);
+        assert_eq!(beta.repo_host, None);
+    }
+
+    #[test]
+    fn run_state_reads_with_the_switch() {
+        let cases: &[(bool, Option<&str>, &str, Option<&str>)] = &[
+            (true, Some("started"), "loaded", None),
+            (true, Some("forced"), "forced", None),
+            (true, None, "next-start", None),
+            (
+                true,
+                Some("skipped: not for 1.1.8.2"),
+                "skipped",
+                Some("not for 1.1.8.2"),
+            ),
+            (true, Some("failed: a: b"), "failed", Some("a: b")),
+            (false, Some("started"), "off-loaded", None),
+            (false, Some("forced"), "off-loaded", None),
+            (false, None, "off", None),
+            (false, Some("failed: y"), "off", None),
+        ];
+        for &(on, outcome, state, detail) in cases {
+            let (s, d) = run_state(on, outcome);
+            assert_eq!((s, d.as_deref()), (state, detail), "{on} {outcome:?}");
+        }
     }
 
     #[test]

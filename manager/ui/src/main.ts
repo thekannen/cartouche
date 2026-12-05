@@ -31,12 +31,18 @@ interface Row {
   forced_for: string | null;
   problem: string | null;
   last_start: string | null;
-  /** Where it was installed from: the community list, a pasted link, or a local ZIP (or unknown). */
-  source_label: "listed" | "link" | "local";
+  /** Where it was installed from: Browse, GitHub link, Web link, ZIP file · name, Added by hand. */
+  installed_from: string;
+  /** How it ran, read with its switch. */
+  run_state: "loaded" | "forced" | "next-start" | "skipped" | "failed" | "off-loaded" | "off";
+  /** Why it was skipped or failed at the last start. */
+  run_detail: string | null;
   /** The community list removed it: the reason. It can't be switched on. */
   blocked: string | null;
   /** Its GitHub owner/name: where it came from, else its mod.json `repo`. */
   repo: string | null;
+  /** The host `repo` is on ("GitHub"). */
+  repo_host: string | null;
   /** Its mod.json `docs` page (https only). */
   docs: string | null;
   /** Its mod.json icon as a data:image/png URL. */
@@ -191,6 +197,10 @@ interface PackagePreview {
   source: string;
   /** The ZIP a release manifest pointed at, when it differs from `source`. */
   download: string | null;
+  /** Browse · owner/name, GitHub · owner/name, a link's host, or a ZIP's file name. */
+  from: string;
+  download_file: string | null;
+  download_host: string | null;
   /** It came from the community list. */
   listed: boolean;
   /** The whole warning when it replaces a mod installed from another source. */
@@ -210,6 +220,23 @@ function packageMessage(text: string, error = false): void {
   modPreview.classList.toggle("warn-text", error);
 }
 
+/** The staged package as labelled lines. */
+function packageLines(title: string, lines: [string, string][]): void {
+  modPreview.hidden = false;
+  modPreview.classList.remove("warn-text");
+  modPreview.replaceChildren(
+    el("strong", { textContent: title }),
+    ...lines.map(([label, value]) =>
+      el(
+        "div",
+        { className: "preview-line" },
+        el("span", { className: "muted", textContent: label }),
+        el("span", { textContent: value }),
+      ),
+    ),
+  );
+}
+
 function warnMessage(lines: string[]): void {
   modWarning.hidden = lines.length === 0;
   modWarning.textContent = lines.join("\n");
@@ -227,14 +254,18 @@ async function stage(work: () => Promise<PackagePreview>, waiting: string, updat
     if (!modDialog.open) return;
     const supports = currentVersion
       ? preview.supported_wonderdraft.includes(currentVersion)
-        ? `Supports Wonderdraft ${currentVersion}.`
-        : `Support for Wonderdraft ${currentVersion} is undeclared.`
-      : `Supports ${preview.supported_wonderdraft.join(", ") || "no declared Wonderdraft versions"}.`;
-    const download = preview.download
-      ? ` Download: ${preview.download} (from ${new URL(preview.download).host}, checked against the manifest's sha256).`
-      : "";
-    const listed = preview.listed ? " Listed: first version reviewed." : "";
-    packageMessage(`${preview.name} ${preview.version}. ${supports} Source: ${preview.source}.${download}${listed}`);
+        ? `supports Wonderdraft ${currentVersion}`
+        : `support for Wonderdraft ${currentVersion} is undeclared`
+      : `supports ${preview.supported_wonderdraft.join(", ") || "no declared Wonderdraft versions"}`;
+    const lines: [string, string][] = [
+      ["Version", `${preview.version}, ${supports}`],
+      ["From", preview.from],
+    ];
+    if (preview.download_file) {
+      const host = preview.download_host ? `, from ${preview.download_host}` : "";
+      lines.push(["Download", `${preview.download_file}${host}, checked against its sha256`]);
+    }
+    packageLines(preview.name, lines);
     const warnings: string[] = [];
     if (!preview.listed) warnings.push("Not on the list. Install it only if you trust its author.");
     if (preview.replaces_source) warnings.push(preview.replaces_source);
@@ -463,15 +494,28 @@ function confirmRemove(row: Row): void {
 }
 
 /** What the loader did with the mod at the last start, in words. */
-function lastStartText(outcome: string | null): string {
-  if (!outcome) return "Not loaded yet";
-  if (outcome === "started") return "Loaded";
-  if (outcome === "forced") return "Loaded (forced)";
-  const [kind, ...rest] = outcome.split(": ");
-  const why = rest.join(": ");
-  if (kind === "skipped") return `Not loaded: ${why}`;
-  if (kind === "failed") return `Failed to load: ${why}`;
-  return outcome;
+/** How the mod ran, read with its switch and the last start's time. */
+function runText(row: Row, o: Overview): string {
+  const when = o.last_run
+    ? ` (${new Date(o.last_run.time * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })})`
+    : "";
+  const why = row.run_detail ? `: ${row.run_detail}` : "";
+  switch (row.run_state) {
+    case "loaded":
+      return `Loaded at the last start${when}`;
+    case "forced":
+      return `Loaded at the last start, forced${when}`;
+    case "next-start":
+      return "Loads the next time Wonderdraft starts";
+    case "skipped":
+      return `Skipped at the last start${why}`;
+    case "failed":
+      return `Failed at the last start${why}`;
+    case "off-loaded":
+      return "Off from the next start (still loaded now)";
+    case "off":
+      return "Off";
+  }
 }
 
 /** Repo and Docs buttons for a mod, when it names them. */
@@ -480,7 +524,8 @@ function linkButtons(row: Row): HTMLElement | null {
   const links = el("div", { className: "detail-links" });
   if (row.repo) {
     const repo = row.repo;
-    const b = button("Repo", () => void invoke("open_repo", { repo }).catch((e) => say(String(e), "error")), "quiet");
+    const label = `${row.repo_host ?? "GitHub"} · ${repo}`;
+    const b = button(label, () => void invoke("open_repo", { repo }).catch((e) => say(String(e), "error")), "quiet");
     b.title = `Opens github.com/${repo} in your browser`;
     links.append(b);
   }
@@ -498,12 +543,6 @@ let selectedId: string | null = null;
 let searchText = "";
 /** Offers from the last `check_updates`, by mod id. */
 let updates = new Map<string, UpdateInfo>();
-
-const SOURCE_TEXT: Record<Row["source_label"], string> = {
-  listed: "Listed: first version reviewed",
-  link: "Not on the list",
-  local: "Local ZIP or unknown source",
-};
 
 function statusChip(row: Row): HTMLElement {
   return el("span", { className: `chip status ${row.status}`, textContent: row.status_text });
@@ -543,9 +582,6 @@ function drawRows(o: Overview): void {
     );
 
     const meta = el("div", { className: "row-meta" }, el("span", { className: "mono muted", textContent: row.version ?? "–" }));
-    if (row.source_label !== "local") {
-      meta.append(el("span", { className: "tag", textContent: SOURCE_TEXT[row.source_label] }));
-    }
     const offer = updateFor(row);
     if (offer) meta.append(el("span", { className: "chip status update", textContent: updateText(offer) }));
 
@@ -607,8 +643,8 @@ function drawDetails(o: Overview, row: Row | null): void {
     statusChip(row),
     detailLine("Version", row.version ?? "–"),
     detailLine("Supports", row.supports.join(", ") || "–"),
-    detailLine("Last Wonderdraft start", lastStartText(row.last_start)),
-    detailLine("Source", SOURCE_TEXT[row.source_label]),
+    detailLine("In Wonderdraft", runText(row, o)),
+    detailLine("Installed from", row.installed_from),
   );
   if (row.icon_problem) pane.append(detailLine("Icon", `${row.icon_problem} (the mod runs without one)`));
   const links = linkButtons(row);

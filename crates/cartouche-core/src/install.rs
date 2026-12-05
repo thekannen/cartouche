@@ -854,6 +854,9 @@ mod tests {
         assert!(!state.root().exists());
     }
 
+    // Windows only: elsewhere a read-only file in a writable folder can
+    // still be replaced, so the install succeeds.
+    #[cfg(windows)]
     #[test]
     fn permission_denied_maps_to_needs_admin() {
         let (_t, dir, state) = setup();

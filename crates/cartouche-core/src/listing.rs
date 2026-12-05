@@ -118,8 +118,16 @@ pub fn wonderdraft_entries(list: &ModList) -> Vec<&ListEntry> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ModSource {
-    Listed { repo: String },
-    Link { url: String },
+    Listed {
+        repo: String,
+    },
+    Link {
+        url: String,
+    },
+    /// A ZIP chosen on disk: its file name only, never its path.
+    Zip {
+        file: String,
+    },
 }
 
 /// The GitHub `owner/name` a source names: a listed repo, or a pasted
@@ -127,6 +135,7 @@ pub enum ModSource {
 pub fn source_repo(source: Option<&ModSource>) -> Option<String> {
     match source? {
         ModSource::Listed { repo } => Some(repo.clone()),
+        ModSource::Zip { .. } => None,
         ModSource::Link { url } => {
             let rest = url.strip_prefix("https://github.com/")?;
             let mut parts = rest.split('/');
@@ -266,7 +275,7 @@ pub fn is_ours(settings: &Settings, id: &str) -> bool {
             Some(ModSource::Link { url }) => url
                 .to_ascii_lowercase()
                 .starts_with(&format!("https://github.com/{OUR_OWNER}/")),
-            None => false,
+            Some(ModSource::Zip { .. }) | None => false,
         }
 }
 
@@ -716,6 +725,27 @@ mod tests {
         let text = serde_json::to_string(&k).unwrap();
         assert_eq!(text, r#"{"kind":"link","url":"https://example.com/m.zip"}"#);
         assert_eq!(serde_json::from_str::<ModSource>(&text).unwrap(), k);
+    }
+
+    #[test]
+    fn zip_source_round_trips() {
+        let z = ModSource::Zip {
+            file: "alpha-1.2.zip".into(),
+        };
+        let text = serde_json::to_string(&z).unwrap();
+        assert_eq!(text, r#"{"kind":"zip","file":"alpha-1.2.zip"}"#);
+        assert_eq!(serde_json::from_str::<ModSource>(&text).unwrap(), z);
+    }
+
+    #[test]
+    fn zip_source_is_not_ours_and_names_no_repo() {
+        let z = ModSource::Zip {
+            file: "example-hello.zip".into(),
+        };
+        assert_eq!(source_repo(Some(&z)), None);
+        let mut s = Settings::default();
+        s.sources.insert("example-hello".into(), z);
+        assert!(!is_ours(&s, "example-hello"));
     }
 
     #[test]

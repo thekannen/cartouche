@@ -113,12 +113,16 @@ mod tests {
         );
     }
 
+    // Windows paths: `Path` only splits on `\` there.
+    #[cfg(windows)]
     #[test]
     fn override_wins_when_absolute() {
         let s = StateDir::resolve_from(Some("C:\\temp\\state"), Some("C:\\Users\\me")).unwrap();
         assert_eq!(s.root(), Path::new("C:\\temp\\state"));
     }
 
+    // Windows paths: `Path` only splits on `\` there.
+    #[cfg(windows)]
     #[test]
     fn relative_override_is_ignored() {
         let s = StateDir::resolve_from(Some("state"), Some("C:\\Users\\me")).unwrap();
@@ -127,6 +131,8 @@ mod tests {
         assert_eq!(s.root(), Path::new("C:\\Users\\me\\.cartouche"));
     }
 
+    // Windows paths: `Path` only splits on `\` there.
+    #[cfg(windows)]
     #[test]
     fn no_override_uses_profile() {
         let s = StateDir::resolve_from(None, Some("C:\\Users\\me")).unwrap();

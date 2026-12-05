@@ -34,6 +34,12 @@ pub struct Preview {
     source: String,
     /// The ZIP a release manifest pointed at, when that differs from `source`.
     download: Option<String>,
+    /// Where it comes from, for the dialog's From line: `Browse · owner/name`,
+    /// `GitHub · owner/name`, a link's host, or a ZIP's file name.
+    from: String,
+    /// The download's file name and host, for the dialog's Download line.
+    download_file: Option<String>,
+    download_host: Option<String>,
     /// The mod came from the community list.
     listed: bool,
     /// Set when the id is already installed from a different source: the
@@ -44,16 +50,18 @@ pub struct Preview {
 /// A staged package and where it came from (recorded on install).
 pub struct Staged {
     pub package: StagedMod,
-    /// `None` for a local ZIP.
+    /// `Zip` with the file name for a ZIP on disk.
     pub source: Option<ModSource>,
 }
 
 impl Source {
     /// What `settings.sources` records for this choice: the listed repo, the
-    /// link as entered (normalised by URL parsing), or nothing for a ZIP.
+    /// link as entered (normalised by URL parsing), or a ZIP's file name.
     fn recorded(&self, url: &Url) -> Option<ModSource> {
         match self {
-            Source::Zip(_) => None,
+            Source::Zip(path) => Some(ModSource::Zip {
+                file: zip_file_name(path),
+            }),
             Source::Listed(repo) => Some(ModSource::Listed { repo: repo.clone() }),
             Source::Url(_) => Some(ModSource::Link {
                 url: url.to_string(),
@@ -67,7 +75,8 @@ fn describe(source: Option<&ModSource>) -> String {
     match source {
         Some(ModSource::Listed { repo }) => format!("the community list ({repo})"),
         Some(ModSource::Link { url }) => url.clone(),
-        None => "a local ZIP".to_string(),
+        Some(ModSource::Zip { file }) => format!("a ZIP file ({file})"),
+        None => "a ZIP file or a copy made by hand".to_string(),
     }
 }
 
@@ -76,14 +85,15 @@ fn same_source(a: Option<&ModSource>, b: Option<&ModSource>) -> bool {
         (Some(ModSource::Listed { repo: a }), Some(ModSource::Listed { repo: b })) => {
             a.eq_ignore_ascii_case(b)
         }
+        // A ZIP and a copy made by hand are both local: no warning between them.
+        (None | Some(ModSource::Zip { .. }), None | Some(ModSource::Zip { .. })) => true,
         (a, b) => a == b,
     }
 }
 
 /// The warning shown when `staged` replaces an installed mod whose recorded
-/// source differs, naming the installed mod. A mod with no recorded source
-/// is "a local ZIP or an unknown source" (it may predate recorded sources);
-/// a local ZIP replacing one gets no warning.
+/// source differs, naming the installed mod. A ZIP replacing a ZIP or a
+/// copy made by hand gets no warning.
 pub(crate) fn replaces_source(state: &StateDir, staged: &Staged) -> Option<String> {
     let incoming = &staged.package.manifest;
     if !staged.package.replacing {
@@ -97,14 +107,48 @@ pub(crate) fn replaces_source(state: &StateDir, staged: &Staged) -> Option<Strin
     }
     let name = cartouche_core::manifest::load(&state.mods().join(&incoming.id))
         .map_or_else(|_| incoming.name.clone(), |installed| installed.name);
-    let from = match old {
-        Some(_) => describe(old),
-        None => "a local ZIP or an unknown source".to_string(),
-    };
     Some(format!(
-        "This replaces {name} from {from} with one from {}.",
+        "This replaces {name} from {} with one from {}.",
+        describe(old),
         describe(new)
     ))
+}
+
+/// Where a package comes from, as the install dialog's From line says it.
+fn from_label(source: &Source, url: Option<&Url>) -> String {
+    match source {
+        Source::Zip(path) => zip_file_name(path),
+        Source::Listed(repo) => format!("Browse · {repo}"),
+        Source::Url(_) => {
+            let Some(url) = url else {
+                return String::new();
+            };
+            let link = ModSource::Link {
+                url: url.to_string(),
+            };
+            match cartouche_core::listing::source_repo(Some(&link)) {
+                Some(repo) => format!("GitHub · {repo}"),
+                None => url.host_str().unwrap_or_default().to_string(),
+            }
+        }
+    }
+}
+
+/// A download link's file name (its last path segment) and host.
+fn url_file_and_host(url: &Url) -> (Option<String>, Option<String>) {
+    let file = url
+        .path_segments()
+        .and_then(|mut s| s.next_back())
+        .filter(|f| !f.is_empty())
+        .map(str::to_string);
+    (file, url.host_str().map(str::to_string))
+}
+
+/// A chosen ZIP's file name, the only part of its path that is recorded.
+fn zip_file_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map_or_else(|| "ZIP".to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 /// What to download, and what it must match.
@@ -220,10 +264,13 @@ pub fn prepare_update(
 
 pub fn prepare(state: &StateDir, source: Source) -> Result<(Staged, Preview), String> {
     let mut listed = false;
-    let mut recorded = None;
+    let recorded;
     let (staged, shown, download) = match &source {
         Source::Zip(path) => {
             let file = File::open(path).map_err(text)?;
+            recorded = Some(ModSource::Zip {
+                file: zip_file_name(path),
+            });
             (
                 package::stage(state, file).map_err(text)?,
                 path.clone(),
@@ -261,6 +308,12 @@ pub fn prepare(state: &StateDir, source: Source) -> Result<(Staged, Preview), St
         source: recorded,
     };
     let replaces_source = replaces_source(state, &staged);
+    let shown_url = Url::parse(&shown).ok();
+    let from = from_label(&source, shown_url.as_ref());
+    let (download_file, download_host) = download
+        .as_deref()
+        .and_then(|d| Url::parse(d).ok())
+        .map_or((None, None), |d| url_file_and_host(&d));
     let manifest = &staged.package.manifest;
     let preview = Preview {
         id: manifest.id.clone(),
@@ -270,6 +323,9 @@ pub fn prepare(state: &StateDir, source: Source) -> Result<(Staged, Preview), St
         replacing: staged.package.replacing,
         source: shown,
         download,
+        from,
+        download_file,
+        download_host,
         listed,
         replaces_source,
     };
@@ -300,6 +356,7 @@ impl From<Release> for ReleaseInfo {
 pub fn latest_release(source: &ModSource) -> Result<ReleaseInfo, String> {
     match source {
         ModSource::Listed { repo } => crate::listing::latest_manifest(repo).map(ReleaseInfo::from),
+        ModSource::Zip { file } => Err(format!("{file} is a ZIP file: it has no release to read.")),
         ModSource::Link { url } => {
             let url = https_url(url)?;
             std::thread::Builder::new()
@@ -431,6 +488,43 @@ fn text(error: impl std::fmt::Display) -> String {
 mod tests {
     use super::*;
     use std::io::{Cursor, Write};
+
+    #[test]
+    fn preview_says_where_from() {
+        let url = |u: &str| Url::parse(u).unwrap();
+        let listed_url = url("https://github.com/x/a/releases/latest/download/mod.json");
+        assert_eq!(
+            from_label(&Source::Listed("x/a".into()), Some(&listed_url)),
+            "Browse · x/a"
+        );
+        let gh = url("https://github.com/x/a/releases/latest/download/mod.json");
+        assert_eq!(
+            from_label(&Source::Url(gh.to_string()), Some(&gh)),
+            "GitHub · x/a"
+        );
+        let web = url("https://example.com/mods/m.zip");
+        assert_eq!(
+            from_label(&Source::Url(web.to_string()), Some(&web)),
+            "example.com"
+        );
+        // `/` splits paths everywhere; this test also runs on Linux.
+        let zip = Source::Zip("downloads/m-1.zip".into());
+        assert_eq!(from_label(&zip, None), "m-1.zip");
+    }
+
+    #[test]
+    fn download_is_named_by_file_and_host() {
+        let d = url_file_and_host(
+            &Url::parse("https://github.com/x/a/releases/download/1.0/a-1.0.zip").unwrap(),
+        );
+        assert_eq!(
+            d,
+            (
+                Some("a-1.0.zip".to_string()),
+                Some("github.com".to_string())
+            )
+        );
+    }
 
     const HELLO_MOD: &str = r#"{"id":"hello","name":"Hello","version":"1","entry":"main.gd","supported_wonderdraft":["1.1.8.2"]}"#;
 

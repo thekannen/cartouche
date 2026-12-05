@@ -6,9 +6,12 @@ release from that release's acceptance tests.
 ## By design
 
 - **Windows only.** The manager and the Wonderdraft menu's helpers are
-  Windows programs. A Linux `cartouche` command line exists for the
-  community list's checks; installing mods on Linux or macOS is not
-  supported.
+  Windows programs.
+  - **Linux:** not supported yet. A Linux `cartouche` command line exists
+    for the community list's checks, not for installing mods.
+  - **macOS:** not supported. The loader starts from a settings file that
+    must sit beside Wonderdraft's program, which on macOS is inside the
+    signed app bundle. Cartouche never changes Wonderdraft's own files.
 - **Not code-signed.** Windows SmartScreen may warn about an unknown
   publisher. Check the zip against `SHA256SUMS` on the release page.
 - **No automatic updates.** The manager says when a newer Cartouche is out
