@@ -582,7 +582,8 @@ button.small {
 
 input[type="text"],
 input[type="url"],
-input[type="search"] {
+input[type="search"],
+select {
   font: 400 14px/22px var(--font-sans);
   padding: 4px 12px;
   border: 1px solid var(--border-control);
@@ -861,6 +862,24 @@ button.doc-link:disabled {
 }
 
 .browse-title .muted {
+  font: 400 12px/18px var(--font-sans);
+}
+
+/* Stars and downloads from the community list's daily stats. */
+.browse-title .stats {
+  font: 400 12px/18px var(--font-mono);
+}
+
+.browse-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.browse-tools .sort-label {
+  margin-left: 8px;
+  color: var(--muted);
   font: 400 12px/18px var(--font-sans);
 }
 

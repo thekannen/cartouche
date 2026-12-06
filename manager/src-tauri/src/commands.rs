@@ -939,6 +939,12 @@ pub struct BrowseEntry {
     pub description: String,
     pub repo: String,
     pub installed: bool,
+    /// The list's `listed` date (YYYY-MM-DD), for sorting by newest.
+    pub listed: String,
+    /// GitHub stars and release ZIP downloads from the list's daily stats;
+    /// `None` when the stats don't name this mod.
+    pub stars: Option<u64>,
+    pub downloads: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -960,13 +966,19 @@ pub fn browse_with(ctx: &Ctx, refreshed: Refresh) -> Result<BrowseView, String> 
             core_listing::wonderdraft_entries(list)
                 .into_iter()
                 .filter(|e| check_id(&e.id).is_ok() && listing::valid_repo(&e.repo))
-                .map(|e| BrowseEntry {
-                    id: e.id.clone(),
-                    name: e.name.clone(),
-                    author: e.author.clone(),
-                    description: e.description.clone(),
-                    repo: e.repo.clone(),
-                    installed: ctx.state.mods().join(&e.id).is_dir(),
+                .map(|e| {
+                    let counts = refreshed.stats.as_ref().and_then(|s| s.mods.get(&e.id));
+                    BrowseEntry {
+                        id: e.id.clone(),
+                        name: e.name.clone(),
+                        author: e.author.clone(),
+                        description: e.description.clone(),
+                        repo: e.repo.clone(),
+                        installed: ctx.state.mods().join(&e.id).is_dir(),
+                        listed: e.listed.clone(),
+                        stars: counts.map(|c| c.stars),
+                        downloads: counts.map(|c| c.downloads),
+                    }
                 })
                 .collect()
         })
@@ -2379,6 +2391,40 @@ mod tests {
     }
 
     #[test]
+    fn browse_shows_stars_and_downloads_where_the_stats_have_them() {
+        let w = world();
+        let mut c = ctx(&w);
+        c.list_base = list_folder(
+            &w,
+            r#"{"format":1,"mods":[
+              {"app":"wonderdraft","id":"a","name":"A","author":"x","description":"d",
+               "repo":"x/a","listed":"2026-12-10"},
+              {"app":"wonderdraft","id":"b","name":"B","author":"y","description":"e",
+               "repo":"y/b","listed":"2026-12-11"}]}"#,
+            NO_BLOCKS,
+        );
+        let ListBase::Folder(dir) = &c.list_base else {
+            unreachable!()
+        };
+        fs::write(
+            dir.join("stats.json"),
+            format!(
+                r#"{{"format":1,"updated":"{}T00:30:00Z","mods":{{"a":{{"stars":3,"downloads":41}}}}}}"#,
+                cartouche_core::net::date(cartouche_core::net::now_secs())
+            ),
+        )
+        .unwrap();
+        let view = browse_with(&c, listing::refresh(&c.state, &c.list_base)).unwrap();
+        let shown: Vec<(&str, Option<u64>, Option<u64>)> = view
+            .entries
+            .iter()
+            .map(|e| (e.id.as_str(), e.stars, e.downloads))
+            .collect();
+        assert_eq!(shown, [("a", Some(3), Some(41)), ("b", None, None)]);
+        assert_eq!(view.notice, None);
+    }
+
+    #[test]
     fn browse_lists_wonderdraft_entries_and_marks_installed() {
         let w = world();
         let mut c = ctx(&w);
@@ -2408,7 +2454,8 @@ mod tests {
         assert_eq!(
             json,
             serde_json::json!({"id":"b","name":"B","author":"y","description":"e",
-                               "repo":"y/b","installed":false})
+                               "repo":"y/b","installed":false,"listed":"2026-12-11",
+                               "stars":null,"downloads":null})
         );
 
         // No list and no cache: nothing to show, and it says why.

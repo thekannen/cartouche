@@ -99,6 +99,43 @@ fn check_format(bytes: &[u8]) -> Result<(), ListError> {
     }
 }
 
+/// A listed mod's GitHub stars and release ZIP downloads, from the list's
+/// daily `stats.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModStats {
+    pub stars: u64,
+    pub downloads: u64,
+}
+
+/// The community list's `stats.json`: per mod id, written once a day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stats {
+    pub format: u32,
+    pub updated: String,
+    pub mods: std::collections::BTreeMap<String, ModStats>,
+}
+
+/// `stats.json`'s own format number, apart from the list's.
+const STATS_FORMAT: u64 = 1;
+
+pub fn parse_stats(bytes: &[u8]) -> Result<Stats, ListError> {
+    let value: serde_json::Value = serde_json::from_slice(bytes)?;
+    if value.get("format").and_then(|f| f.as_u64()) != Some(STATS_FORMAT) {
+        return Err(ListError::Format);
+    }
+    Ok(serde_json::from_value(value)?)
+}
+
+pub fn load_stats(state: &StateDir) -> Option<Stats> {
+    let bytes = std::fs::read(state.stats_cache()).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub fn save_stats(state: &StateDir, stats: &Stats) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(stats).map_err(std::io::Error::other)?;
+    write_atomic(&state.stats_cache(), &bytes)
+}
+
 pub fn parse_list(bytes: &[u8]) -> Result<ModList, ListError> {
     check_format(bytes)?;
     Ok(serde_json::from_slice(bytes)?)

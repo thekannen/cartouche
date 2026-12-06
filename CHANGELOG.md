@@ -9,3 +9,7 @@ released and updates its loader copy itself once Wonderdraft is closed.
 
 **Update now** downloads the new release, checks it against `SHA256SUMS`,
 replaces Cartouche's files and restarts it, on request only.
+
+**Browse** shows each listed mod's GitHub stars and downloads, from a
+stats file the community list updates once a day, and sorts by Popular,
+Newest or Name.

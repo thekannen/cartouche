@@ -84,6 +84,10 @@ impl StateDir {
     pub fn list_cache(&self) -> PathBuf {
         self.root.join("list-cache.json")
     }
+    /// The last community stats read (stars and downloads for Browse).
+    pub fn stats_cache(&self) -> PathBuf {
+        self.root.join("stats-cache.json")
+    }
     pub fn log(&self) -> PathBuf {
         self.root.join("loader.log")
     }

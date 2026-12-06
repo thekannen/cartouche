@@ -84,7 +84,15 @@
                 <p class="count" id="browse-count"></p>
               </div>
             </div>
-            <input id="browse-search" class="search" type="search" placeholder="Search community mods" aria-label="Search community mods" autocomplete="off" />
+            <div class="browse-tools">
+              <input id="browse-search" class="search" type="search" placeholder="Search community mods" aria-label="Search community mods" autocomplete="off" />
+              <label class="sort-label" for="browse-sort">Sort</label>
+              <select id="browse-sort">
+                <option value="popular" selected>Popular</option>
+                <option value="newest">Newest</option>
+                <option value="name">Name</option>
+              </select>
+            </div>
             <div id="browse-notice" class="message notice" role="status" hidden></div>
             <div class="list" id="browse-rows"></div>
             <p class="hint" id="browse-hint"></p>

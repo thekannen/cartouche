@@ -10,7 +10,7 @@ the server is what any download does (your IP address, and a user agent of
 
 | When | What is downloaded | From |
 |---|---|---|
-| The manager starts, **Browse**, `cartouche refresh-list` | The community list and blocklist (`mods.json`, `blocked.json`) | `raw.githubusercontent.com/thekannen/cartouche-mods` |
+| The manager starts, **Browse**, `cartouche refresh-list` | The community list and blocklist (`mods.json`, `blocked.json`), and the list's daily stars and download counts (`stats.json`) | `raw.githubusercontent.com/thekannen/cartouche-mods` |
 | The manager starts, **About → Check for updates** | `latest.json`: the newest Cartouche version number | `github.com/thekannen/cartouche/releases` |
 | **Browse** details, **Check for updates** on the Mods page | A mod's newest release manifest (`mod.json`) | That mod's GitHub repository, or the link it was installed from |
 | **Update now** on a newer Cartouche (only when you press it) | The release's ZIP and `SHA256SUMS` | `github.com/thekannen/cartouche/releases` |

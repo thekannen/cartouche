@@ -3,6 +3,7 @@
 // come into view. Every piece of text goes in through `textContent`.
 
 import { invoke } from "@tauri-apps/api/core";
+import { sortEntries, statsText, type SortMode } from "./browse-sort";
 
 export interface BrowseEntry {
   id: string;
@@ -11,6 +12,11 @@ export interface BrowseEntry {
   description: string;
   repo: string;
   installed: boolean;
+  /** YYYY-MM-DD, from the community list. */
+  listed: string;
+  /** From the list's daily stats; null when they don't name the mod. */
+  stars: number | null;
+  downloads: number | null;
 }
 
 interface BrowseView {
@@ -158,6 +164,7 @@ export function bindBrowse(hooks: BrowseHooks, showTerms: () => void): { load():
   const count = $("browse-count");
   const noticeBox = $("browse-notice");
   const search = $<HTMLInputElement>("browse-search");
+  const sort = $<HTMLSelectElement>("browse-sort");
 
   let entries: BrowseEntry[] = [];
   let notice: string | null = null;
@@ -238,8 +245,11 @@ export function bindBrowse(hooks: BrowseHooks, showTerms: () => void): { load():
     noticeBox.textContent = notice ?? "";
 
     const needle = search.value.trim().toLowerCase();
-    const shown = entries.filter((e) =>
-      [e.name, e.author, e.description].some((field) => field.toLowerCase().includes(needle)),
+    const shown = sortEntries(
+      entries.filter((e) =>
+        [e.name, e.author, e.description].some((field) => field.toLowerCase().includes(needle)),
+      ),
+      sort.value as SortMode,
     );
     const installed = hooks.installedIds();
 
@@ -276,6 +286,7 @@ export function bindBrowse(hooks: BrowseHooks, showTerms: () => void): { load():
             { className: "browse-title" },
             el("span", { className: "name", textContent: entry.name }),
             el("span", { className: "muted", textContent: `by ${entry.author}` }),
+            el("span", { className: "stats muted", textContent: statsText(entry) }),
           ),
           meta,
           el("p", { className: "browse-desc", textContent: entry.description }),
@@ -323,6 +334,7 @@ export function bindBrowse(hooks: BrowseHooks, showTerms: () => void): { load():
   }
 
   search.addEventListener("input", draw);
+  sort.addEventListener("change", draw);
   $("browse-terms").addEventListener("click", () => showTerms());
 
   return { load, draw };

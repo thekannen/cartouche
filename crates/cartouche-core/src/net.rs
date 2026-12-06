@@ -3,11 +3,12 @@
 //! `net` feature; URL rules, capped copies, digests and reading the list from
 //! a folder work without it, so core's tests need no network.
 
-use crate::listing::{self, Blocklist, ListCache, ListError, ModList};
+use crate::listing::{self, Blocklist, ListCache, ListError, ModList, Stats};
 use crate::state::StateDir;
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
 
@@ -18,6 +19,15 @@ const DEFAULT_BASE: &str = "https://raw.githubusercontent.com/thekannen/cartouch
 const LIST_FILE: &str = "mods.json";
 const BLOCKED_FILE: &str = "blocked.json";
 const MAX_LIST_BYTES: u64 = 1024 * 1024;
+/// Stars and downloads live on their own branch, written daily by a
+/// workflow; the list on main is never rewritten for them.
+const STATS_FILE: &str = "stats.json";
+const STATS_BASE: &str = "https://raw.githubusercontent.com/thekannen/cartouche-mods/stats/";
+const MAX_STATS_BYTES: u64 = 256 * 1024;
+/// Stats are cosmetic: they get their own short wait, after the list.
+const STATS_TIME: Duration = Duration::from_secs(10);
+/// Stats from a workflow that stopped running are hidden, not shown frozen.
+const STATS_MAX_AGE_SECS: u64 = 14 * 24 * 60 * 60;
 
 pub fn https_url(value: &str) -> Result<Url, String> {
     let url = Url::parse(value.trim()).map_err(text)?;
@@ -218,6 +228,16 @@ pub fn list_base() -> ListBase {
     parse_base(over.as_deref())
 }
 
+/// Where `stats.json` is read: the stats branch for the built-in list, else
+/// beside the list `CARTOUCHE_LIST_URL` names (tests and private lists).
+pub fn stats_base(list: &ListBase) -> ListBase {
+    if *list == parse_base(None) {
+        ListBase::Https(Url::parse(STATS_BASE).expect("built-in address"))
+    } else {
+        list.clone()
+    }
+}
+
 fn parse_base(value: Option<&str>) -> ListBase {
     parse_base_or(value, DEFAULT_BASE)
 }
@@ -256,6 +276,9 @@ pub struct Refresh {
     pub notice: Option<String>,
     /// Both files were read just now (the cache may still have failed to save).
     pub fresh: bool,
+    /// Stars and downloads: read just now, else the cached copy. Cosmetic,
+    /// so a failure never adds a notice.
+    pub stats: Option<Stats>,
 }
 
 pub fn now_secs() -> u64 {
@@ -324,6 +347,54 @@ pub(crate) fn fetch_file(
 fn read_list(base: &ListBase, deadline: Instant) -> Result<ModList, String> {
     let bytes = fetch_bytes(base, LIST_FILE, deadline)?;
     listing::parse_list(&bytes).map_err(text)
+}
+
+fn read_stats(base: &ListBase, deadline: Instant) -> Result<Stats, String> {
+    let bytes = fetch_file(&stats_base(base), STATS_FILE, deadline, MAX_STATS_BYTES)?;
+    listing::parse_stats(&bytes).map_err(text)
+}
+
+/// `stats` unless its `updated` day is more than two weeks before `now`.
+fn current(stats: Stats, now: u64) -> Option<Stats> {
+    let cutoff = date(now.saturating_sub(STATS_MAX_AGE_SECS));
+    let day = stats.updated.get(..10)?;
+    (day.len() == 10 && day.as_bytes()[4] == b'-' && day >= cutoff.as_str()).then_some(stats)
+}
+
+/// Fresh stats are cached; otherwise the cached copy, if any. Either way,
+/// only if current.
+fn settle_stats(state: &StateDir, read: Option<Result<Stats, String>>, now: u64) -> Option<Stats> {
+    let stats = match read {
+        Some(Ok(stats)) => {
+            let _ = listing::save_stats(state, &stats);
+            Some(stats)
+        }
+        _ => listing::load_stats(state),
+    };
+    stats.and_then(|s| current(s, now))
+}
+
+/// Reads the stats on a thread of their own, so the list never waits on them.
+fn start_stats(base: &ListBase, deadline: Instant) -> Option<Receiver<Result<Stats, String>>> {
+    let (send, receive) = channel();
+    let base = base.clone();
+    std::thread::Builder::new()
+        .name("cartouche-stats".into())
+        .spawn(move || {
+            let _ = send.send(read_stats(&base, deadline));
+        })
+        .ok()
+        .map(|_| receive)
+}
+
+/// The stats read, or `None` once `deadline` has passed.
+fn wait_stats(
+    pending: Option<Receiver<Result<Stats, String>>>,
+    deadline: Instant,
+) -> Option<Result<Stats, String>> {
+    pending?
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()
 }
 
 fn read_blocklist(base: &ListBase, deadline: Instant) -> Result<Blocklist, String> {
@@ -395,6 +466,7 @@ fn save_partial(
         list: cache.list,
         notice: Some(notice),
         fresh: false,
+        stats: None,
     })
 }
 
@@ -402,7 +474,19 @@ fn save_partial(
 /// Whatever can't be read falls back to the cached copy (fail open: with no
 /// cache nothing is blocked). When only one file reads, that half is saved
 /// (`save_partial`); when both read, the whole cache is rewritten.
+///
+/// Stars and downloads are read alongside on their own thread, with a short
+/// wait of their own that starts only after the list and blocklist are read
+/// and saved: a slow stats file never holds up the blocklist.
 pub fn refresh(state: &StateDir, base: &ListBase) -> Refresh {
+    let pending = start_stats(base, Instant::now() + STATS_TIME);
+    let mut refreshed = refresh_list(state, base);
+    let read = wait_stats(pending, Instant::now() + STATS_TIME);
+    refreshed.stats = settle_stats(state, read, now_secs());
+    refreshed
+}
+
+fn refresh_list(state: &StateDir, base: &ListBase) -> Refresh {
     let deadline = Instant::now() + TOTAL_DOWNLOAD_TIME;
     let fetched = std::thread::scope(|scope| {
         std::thread::Builder::new()
@@ -431,6 +515,7 @@ pub fn refresh(state: &StateDir, base: &ListBase) -> Refresh {
             list: fresh.list,
             notice,
             fresh: true,
+            stats: None,
         };
     }
     let format = ListError::Format.to_string();
@@ -460,6 +545,7 @@ pub fn refresh(state: &StateDir, base: &ListBase) -> Refresh {
             .or_else(|| cache.as_ref().and_then(|c| c.list.clone())),
         notice: Some(notice),
         fresh: false,
+        stats: None,
     }
 }
 
@@ -538,6 +624,104 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = StateDir::at(dir.path().join("state"));
         (dir, state)
+    }
+
+    /// A stats file written today.
+    fn stats_json() -> String {
+        format!(
+            r#"{{"format":1,"updated":"{}T00:30:00Z","mods":{{"a":{{"stars":3,"downloads":41}}}}}}"#,
+            date(now_secs())
+        )
+    }
+
+    fn stats_on(day: &str) -> Stats {
+        let text = format!(r#"{{"format":1,"updated":"{day}T00:30:00Z","mods":{{}}}}"#);
+        listing::parse_stats(text.as_bytes()).unwrap()
+    }
+
+    /// 2026-12-06T00:00:00Z
+    const DEC_6: u64 = 1_796_515_200;
+
+    #[test]
+    fn stats_older_than_two_weeks_are_hidden() {
+        assert!(current(stats_on("2026-11-22"), DEC_6).is_some());
+        assert!(current(stats_on("2026-11-21"), DEC_6).is_none());
+        assert!(current(stats_on("garbage"), DEC_6).is_none());
+        let (_s, state) = fresh_state();
+        assert!(settle_stats(&state, Some(Ok(stats_on("2026-10-01"))), DEC_6).is_none());
+    }
+
+    #[test]
+    fn the_stats_wait_gives_up_at_its_own_deadline() {
+        let (_tx, rx) = std::sync::mpsc::channel::<Result<Stats, String>>();
+        let started = Instant::now();
+        assert!(wait_stats(Some(rx), started + Duration::from_millis(200)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn reads_stats_with_the_list_and_caches_them() {
+        let (dir, base) = folder(LIST, BLOCKED);
+        std::fs::write(dir.path().join("stats.json"), stats_json()).unwrap();
+        let (_s, state) = fresh_state();
+        let got = refresh(&state, &base);
+        let stats = got.stats.unwrap();
+        assert_eq!(
+            stats.mods["a"],
+            listing::ModStats {
+                stars: 3,
+                downloads: 41
+            }
+        );
+        assert!(got.notice.is_none());
+        assert_eq!(listing::load_stats(&state).unwrap().mods["a"].downloads, 41);
+    }
+
+    #[test]
+    fn missing_or_broken_stats_keep_the_cached_copy_without_a_notice() {
+        for broken in [
+            None,
+            Some(r#"{"format":2,"updated":"x","mods":{}}"#),
+            Some("not json"),
+        ] {
+            let (dir, base) = folder(LIST, BLOCKED);
+            if let Some(text) = broken {
+                std::fs::write(dir.path().join("stats.json"), text).unwrap();
+            }
+            let (_s, state) = fresh_state();
+            listing::save_stats(
+                &state,
+                &listing::parse_stats(stats_json().as_bytes()).unwrap(),
+            )
+            .unwrap();
+            let got = refresh(&state, &base);
+            assert!(got.fresh, "{broken:?}");
+            assert!(got.notice.is_none(), "{broken:?}: {:?}", got.notice);
+            assert_eq!(got.stats.unwrap().mods["a"].stars, 3, "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn no_stats_anywhere_is_none() {
+        let (_keep, base) = folder(LIST, BLOCKED);
+        let (_s, state) = fresh_state();
+        assert!(refresh(&state, &base).stats.is_none());
+    }
+
+    #[test]
+    fn stats_come_from_the_stats_branch_unless_the_list_is_overridden() {
+        let default = parse_base(None);
+        assert_eq!(
+            stats_base(&default),
+            ListBase::Https(
+                Url::parse("https://raw.githubusercontent.com/thekannen/cartouche-mods/stats/")
+                    .unwrap()
+            )
+        );
+        let folder = ListBase::Folder(PathBuf::from("C:/lists/test"));
+        assert_eq!(stats_base(&folder), folder);
+        let other = parse_base(Some("https://example.test/list/"));
+        assert_eq!(stats_base(&other), other);
     }
 
     #[test]
