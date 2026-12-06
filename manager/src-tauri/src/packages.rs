@@ -116,28 +116,51 @@ pub(crate) fn companion_offer(
     Some((companion.clone(), offer))
 }
 
-fn offer_state(state: &StateDir, repo: &str, release: &Release, hex: &str) -> OfferState {
-    let key = core_listing::hash_key(hex);
+/// What the cached list says of a companion: blocked (by its hash, or its
+/// mod `id` at `version` by name), not approved, or approved. The offer and
+/// the install-time check both ask this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ListVerdict {
+    /// The blocklist entry's reason.
+    Blocked(String),
+    NotApproved,
+    Approved,
+}
+
+pub(crate) fn list_verdict(
+    state: &StateDir,
+    repo: &str,
+    id: &str,
+    version: &str,
+    hex: &str,
+) -> ListVerdict {
     let cache = core_listing::load_cache(state);
-    let id = &release.manifest.id;
     let listed = ModSource::Listed {
         repo: repo.to_string(),
     };
     let blocked = cache
         .as_ref()
         .and_then(|c| c.blocklist.as_ref())
-        .is_some_and(|list| {
-            core_listing::companion_blocked(list, hex).is_some()
-                || core_listing::blocked_by(
-                    list,
-                    id,
-                    Some(&listed),
-                    &release.manifest.version,
-                    None,
-                )
-                .is_some()
+        .and_then(|list| {
+            core_listing::companion_blocked(list, hex)
+                .or_else(|| core_listing::blocked_by(list, id, Some(&listed), version, None))
         });
-    if blocked {
+    if let Some(entry) = blocked {
+        return ListVerdict::Blocked(entry.reason.clone());
+    }
+    let approvals = cache.as_ref().and_then(|c| c.companions.as_ref());
+    if core_listing::is_approved(approvals, repo, hex) {
+        ListVerdict::Approved
+    } else {
+        ListVerdict::NotApproved
+    }
+}
+
+fn offer_state(state: &StateDir, repo: &str, release: &Release, hex: &str) -> OfferState {
+    let key = core_listing::hash_key(hex);
+    let id = &release.manifest.id;
+    let verdict = list_verdict(state, repo, id, &release.manifest.version, hex);
+    if matches!(verdict, ListVerdict::Blocked(_)) {
         return OfferState::Blocked;
     }
     let settings = Settings::load(state).unwrap_or_default();
@@ -148,8 +171,7 @@ fn offer_state(state: &StateDir, repo: &str, release: &Release, hex: &str) -> Of
     if installed.as_deref() == Some(key.as_str()) {
         return OfferState::Current;
     }
-    let approvals = cache.as_ref().and_then(|c| c.companions.as_ref());
-    if !core_listing::is_approved(approvals, repo, hex) {
+    if verdict == ListVerdict::NotApproved {
         return OfferState::Waiting;
     }
     let declined = settings

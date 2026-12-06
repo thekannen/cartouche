@@ -1444,11 +1444,12 @@ pub fn install_mod(ctx: &Ctx, staged: Staged, with_companion: bool) -> Result<In
         Some(source) => settings.sources.insert(manifest.id.clone(), source),
         None => settings.sources.remove(&manifest.id),
     };
-    let asked = companion.filter(|(_, state)| {
-        matches!(
-            state,
-            packages::OfferState::Offer | packages::OfferState::Changed
-        )
+    // Offer and Changed are asked; a Declined one is shown unticked, and
+    // ticking it is an explicit yes. Unticked, a decline stays as it is.
+    let asked = companion.filter(|(_, state)| match state {
+        packages::OfferState::Offer | packages::OfferState::Changed => true,
+        packages::OfferState::Declined => with_companion,
+        _ => false,
     });
     let mut result = None;
     let mut job = None;
@@ -1460,7 +1461,7 @@ pub fn install_mod(ctx: &Ctx, staged: Staged, with_companion: bool) -> Result<In
                     .companion_declined
                     .insert(manifest.id.clone(), core_listing::hash_key(&hex));
             }
-            Ok(hex) => match companion_job(ctx, &repo, &companion, &hex) {
+            Ok(hex) => match companion_job(ctx, &repo, &manifest, &companion, &hex) {
                 Ok(url) => {
                     job = Some(packages::CompanionJob {
                         id: manifest.id.clone(),
@@ -1490,10 +1491,12 @@ pub fn install_mod(ctx: &Ctx, staged: Staged, with_companion: bool) -> Result<In
 }
 
 /// The companion's download address, once it is checked again against the
-/// cached list (approved, not blocked) and a folder for it exists.
+/// cached list (`packages::list_verdict`, as the offer was: approved, and
+/// neither it nor its mod blocked) and a folder for it exists.
 fn companion_job(
     ctx: &Ctx,
     repo: &str,
+    manifest: &cartouche_core::manifest::Manifest,
     companion: &core_listing::Companion,
     hex: &str,
 ) -> Result<reqwest::Url, String> {
@@ -1501,19 +1504,13 @@ fn companion_job(
         return Err("Cartouche has no folder to keep programs in.".into());
     }
     let url = core_listing::check_companion(repo, companion)?;
-    let cache = core_listing::load_cache(&ctx.state);
-    let approvals = cache.as_ref().and_then(|c| c.companions.as_ref());
-    if !core_listing::is_approved(approvals, repo, hex) {
-        return Err("the community list has not approved it.".into());
+    match packages::list_verdict(&ctx.state, repo, &manifest.id, &manifest.version, hex) {
+        packages::ListVerdict::Approved => Ok(url),
+        packages::ListVerdict::NotApproved => Err("the community list has not approved it.".into()),
+        packages::ListVerdict::Blocked(reason) => {
+            Err(format!("the community list blocks it: {reason}"))
+        }
     }
-    if let Some(entry) = cache
-        .as_ref()
-        .and_then(|c| c.blocklist.as_ref())
-        .and_then(|list| core_listing::companion_blocked(list, hex))
-    {
-        return Err(format!("the community list blocks it: {}", entry.reason));
-    }
-    Ok(url)
 }
 
 /// Unpacks the downloaded companion (`fetched`, from
@@ -2088,26 +2085,134 @@ mod tests {
 
     /// Approves `hex` for `x/hello` in the cached list (nothing blocked).
     fn approve(c: &Ctx, hex: &str) {
+        list_cache(c, Some(hex), "");
+    }
+
+    /// Caches the list: `approved` (a hash for `x/hello`, or no companions
+    /// file at all) and `blocked`, the blocklist's entries (JSON objects).
+    fn list_cache(c: &Ctx, approved: Option<&str>, blocked: &str) {
         use cartouche_core::listing::{parse_blocklist, parse_companions, save_cache, ListCache};
+        let companions = approved.map(|hex| {
+            parse_companions(
+                format!(
+                    r#"{{"format":1,"approved":[{{"app":"wonderdraft","repo":"x/hello",
+                    "sha256":"sha256:{hex}","date":"2026-12-06","by":"virustotal"}}]}}"#
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+        });
+        let blocklist =
+            parse_blocklist(format!(r#"{{"format":1,"blocked":[{blocked}]}}"#).as_bytes()).unwrap();
         save_cache(
             &c.state,
             &ListCache {
                 fetched: 1,
                 list: None,
-                blocklist: Some(parse_blocklist(br#"{"format":1,"blocked":[]}"#).unwrap()),
-                companions: Some(
-                    parse_companions(
-                        format!(
-                            r#"{{"format":1,"approved":[{{"app":"wonderdraft","repo":"x/hello",
-                            "sha256":"sha256:{hex}","date":"2026-12-06","by":"virustotal"}}]}}"#
-                        )
-                        .as_bytes(),
-                    )
-                    .unwrap(),
-                ),
+                blocklist: Some(blocklist),
+                companions,
             },
         )
         .unwrap();
+    }
+
+    /// `staged_with_companion`, staged in `state`.
+    fn staged_in(w: &World, c: &Ctx, hex: &str, state: packages::OfferState) -> Staged {
+        let mut s = staged_with_companion(w, c, hex);
+        if let Some((_, staged_state)) = s.companion.as_mut() {
+            *staged_state = state;
+        }
+        s
+    }
+
+    #[test]
+    fn ticking_a_declined_companion_installs_it() {
+        let w = world();
+        let c = ctx(&w);
+        let zip = companion_zip("tool.exe");
+        let hex = hex_of(&zip);
+        approve(&c, &hex);
+        let mut settings = Settings::default();
+        settings
+            .companion_declined
+            .insert("hello".into(), format!("sha256:{hex}"));
+        settings.save(&c.state).unwrap();
+
+        // Left unticked: the decline stays as it is.
+        let s = staged_in(&w, &c, &hex, packages::OfferState::Declined);
+        let answer = install_with(&c, s, false, Err("no download expected".into()));
+        assert_eq!(answer.companion, None);
+        assert_eq!(
+            load(&c).unwrap().companion_declined.get("hello"),
+            Some(&format!("sha256:{hex}"))
+        );
+
+        // Ticked: installed, and the decline is gone.
+        let s = staged_in(&w, &c, &hex, packages::OfferState::Declined);
+        let answer = install_with(&c, s, true, Ok(zip));
+        assert!(answer.companion.unwrap().installed);
+        let settings = load(&c).unwrap();
+        assert!(settings.companions.contains_key("hello"));
+        assert!(settings.companion_declined.is_empty());
+    }
+
+    #[test]
+    fn states_not_offered_never_download() {
+        use packages::OfferState::*;
+        let w = world();
+        let c = ctx(&w);
+        let hex = "1".repeat(64);
+        approve(&c, &hex);
+        let folder = cartouche_core::companion::folder(c.companion_root.as_ref().unwrap(), "hello");
+        for state in [Waiting, Blocked, OtherPlatform, Current] {
+            let done = install_mod(&c, staged_in(&w, &c, &hex, state), true).unwrap();
+            assert!(done.job.is_none(), "{state:?}");
+            assert_eq!(done.companion, None, "{state:?}");
+            let answer = finish_install(&c, done, None);
+            assert_eq!(answer.companion, None, "{state:?}");
+            assert!(!folder.exists(), "{state:?}");
+            assert!(load(&c).unwrap().companions.is_empty(), "{state:?}");
+            assert!(w.state.join("mods").join("hello").is_dir(), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn install_checks_the_list_again() {
+        let w = world();
+        let c = ctx(&w);
+        let zip = companion_zip("tool.exe");
+        let hex = hex_of(&zip);
+        let folder = cartouche_core::companion::folder(c.companion_root.as_ref().unwrap(), "hello");
+        let by_hash = format!(
+            r#"{{"app":"wonderdraft","id":"x","repo":"*","versions":"*",
+            "hashes":["sha256:{hex}"],"reason":"Bad program","date":"2026-12-20"}}"#
+        );
+        let by_mod = r#"{"app":"wonderdraft","id":"hello","repo":"x/hello",
+            "versions":["1.1"],"reason":"Bad mod","date":"2026-12-20"}"#;
+        // Staged as an offer; the cached list changed before Install.
+        let cases = [
+            ("approval withdrawn", None, String::new(), "not approved"),
+            ("hash blocked", Some(hex.as_str()), by_hash, "Bad program"),
+            (
+                "mod blocked",
+                Some(hex.as_str()),
+                by_mod.to_string(),
+                "Bad mod",
+            ),
+        ];
+        for (case, approved, blocked, says) in cases {
+            list_cache(&c, approved, &blocked);
+            let s = staged_with_companion(&w, &c, &hex);
+            let done = install_mod(&c, s, true).unwrap();
+            assert!(done.job.is_none(), "{case}");
+            let answer = finish_install(&c, done, None);
+            let result = answer.companion.unwrap();
+            assert!(!result.installed, "{case}");
+            let problem = result.problem.unwrap();
+            assert!(problem.contains(says), "{case}: {problem}");
+            assert!(!folder.exists(), "{case}");
+            assert!(w.state.join("mods").join("hello").is_dir(), "{case}");
+        }
     }
 
     /// `hello` 1.1 from the list, offering a companion with hash `hex`.
