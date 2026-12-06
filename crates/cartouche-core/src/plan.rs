@@ -278,6 +278,48 @@ pub fn switch_off_blocked(
     Ok(blocked)
 }
 
+/// A companion program removed because the community list blocks it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedCompanion {
+    /// The mod id the companion belongs to.
+    pub id: String,
+    pub reason: String,
+}
+
+/// Removes every companion the cached blocklist blocks: by its recorded
+/// hash, or because its mod is blocked by name (the mod's source and
+/// installed version, as `blocked_by`). Deletes the folder under `root` and
+/// the settings record; saves nothing. A companion that cannot be removed
+/// is an error and stays recorded.
+pub fn remove_blocked_companions(
+    state: &StateDir,
+    settings: &mut Settings,
+    root: &Path,
+) -> std::io::Result<Vec<BlockedCompanion>> {
+    let Some(list) = listing::load_cache(state).and_then(|c| c.blocklist) else {
+        return Ok(Vec::new());
+    };
+    let mut gone = Vec::new();
+    for (id, companion) in settings.companions.clone() {
+        let dir = state.mods().join(&id);
+        let version = manifest::load(&dir).ok().map(|m| m.version);
+        let files = listing::has_hashes(&list)
+            .then(|| hash::package_hash(&dir).ok())
+            .flatten();
+        let entry = listing::companion_blocked(&list, &companion.sha256).or_else(|| {
+            version.as_deref().and_then(|v| {
+                listing::blocked_by(&list, &id, settings.sources.get(&id), v, files.as_deref())
+            })
+        });
+        let Some(entry) = entry else { continue };
+        let reason = entry.reason.clone();
+        crate::companion::remove(root, &id)?;
+        settings.companions.remove(&id);
+        gone.push(BlockedCompanion { id, reason });
+    }
+    Ok(gone)
+}
+
 /// Refuses a mod the community list blocks at its installed version.
 pub fn refuse_blocked(state: &StateDir, settings: &Settings, id: &str) -> Result<(), String> {
     let blocked =
@@ -547,6 +589,73 @@ mod tests {
                 repo: format!("someone/{id}"),
             },
         );
+    }
+
+    fn add_companion(settings: &mut Settings, root: &Path, id: &str, sha: &str) {
+        let dir = crate::companion::folder(root, id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("tool.exe"), "x").unwrap();
+        settings.companions.insert(
+            id.into(),
+            crate::settings::InstalledCompanion {
+                version: "1.0".into(),
+                sha256: sha.into(),
+            },
+        );
+    }
+
+    const HEX: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+    #[test]
+    fn blocked_hash_removes_the_companion() {
+        let (t, state, mut settings) = setup(None, &[]);
+        let root = t.path().join("companions");
+        add_companion(&mut settings, &root, "some-mod", &format!("sha256:{HEX}"));
+        cache_blocking_files(&state, "other-id", &[format!("sha256:{HEX}")]);
+        let gone = remove_blocked_companions(&state, &mut settings, &root).unwrap();
+        assert_eq!(
+            gone,
+            [BlockedCompanion {
+                id: "some-mod".into(),
+                reason: "Sent map files away.".into()
+            }]
+        );
+        assert!(settings.companions.is_empty());
+        assert!(!root.join("some-mod").exists());
+    }
+
+    #[test]
+    fn blocked_mod_removes_its_companion() {
+        let (t, state, mut settings) = setup(None, &[]);
+        let root = t.path().join("companions");
+        add_mod(&state, "bad-mod", r#""1.1.8.2""#);
+        from_github(&mut settings, "bad-mod");
+        add_companion(&mut settings, &root, "bad-mod", &format!("sha256:{HEX}"));
+        cache_blocking(&state, "bad-mod");
+        let gone = remove_blocked_companions(&state, &mut settings, &root).unwrap();
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].id, "bad-mod");
+        assert!(settings.companions.is_empty());
+        assert!(!root.join("bad-mod").exists());
+    }
+
+    #[test]
+    fn unblocked_companion_stays() {
+        let (t, state, mut settings) = setup(None, &[]);
+        let root = t.path().join("companions");
+        add_mod(&state, "good-mod", r#""1.1.8.2""#);
+        from_github(&mut settings, "good-mod");
+        add_companion(&mut settings, &root, "good-mod", &format!("sha256:{HEX}"));
+        // No cache at all, then a block on something else.
+        assert!(remove_blocked_companions(&state, &mut settings, &root)
+            .unwrap()
+            .is_empty());
+        cache_blocking(&state, "bad-mod");
+        assert!(remove_blocked_companions(&state, &mut settings, &root)
+            .unwrap()
+            .is_empty());
+        assert_eq!(settings.companions.len(), 1);
+        assert!(root.join("good-mod").join("tool.exe").is_file());
     }
 
     #[test]

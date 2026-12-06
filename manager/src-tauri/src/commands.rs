@@ -80,6 +80,9 @@ pub struct Ctx {
     pub updating: AtomicBool,
     /// Can this process write in a folder (`self_update::writable`)?
     pub writable: Box<dyn Fn(&Path) -> bool + Send + Sync>,
+    /// Where companion programs are kept (`companion::companion_root`);
+    /// `None` when no usable folder exists, so none can be removed.
+    pub companion_root: Option<PathBuf>,
 }
 
 /// What `override.cfg` in the install folder is.
@@ -209,6 +212,7 @@ impl Ctx {
             start_notice: Default::default(),
             updating: Default::default(),
             writable: Box::new(self_update::writable),
+            companion_root: cartouche_core::companion::companion_root().ok(),
         })
     }
 }
@@ -409,6 +413,45 @@ fn switch_off_blocked(ctx: &Ctx, settings: &mut Settings) -> bool {
     *settings != before
 }
 
+/// Removes every companion program the cached blocklist blocks
+/// (`plan::remove_blocked_companions`). Returns the notices to show: one per
+/// companion removed, or one if the removal failed.
+fn remove_blocked_companions(ctx: &Ctx, settings: &mut Settings) -> Vec<String> {
+    let Some(root) = &ctx.companion_root else {
+        return Vec::new();
+    };
+    let before = settings.clone();
+    let gone = match plan::remove_blocked_companions(&ctx.state, settings, root) {
+        Ok(gone) => gone,
+        Err(e) => {
+            *settings = before;
+            return vec![format!(
+                "Could not remove a program the community list blocked: {e}"
+            )];
+        }
+    };
+    if gone.is_empty() {
+        return Vec::new();
+    }
+    let mut notices: Vec<String> = gone
+        .iter()
+        .map(|c| {
+            let name = cartouche_core::manifest::load(&ctx.state.mods().join(&c.id))
+                .map_or_else(|_| c.id.clone(), |m| m.name);
+            format!(
+                "{name}'s program was removed: {}. Anything set up to start it, such as a shortcut or another app's settings, will now fail.",
+                c.reason
+            )
+        })
+        .collect();
+    if let Err(e) = settings.save(&ctx.state) {
+        notices.push(format!(
+            "Could not save the removal of a blocked program: {e}"
+        ));
+    }
+    notices
+}
+
 /// Save the settings, rewrite the plan, return the new overview.
 fn commit(ctx: &Ctx, settings: &Settings) -> Answer {
     settings.save(&ctx.state).map_err(text)?;
@@ -478,6 +521,9 @@ pub fn overview(ctx: &Ctx) -> Answer {
                 ),
             );
         }
+    }
+    for said in remove_blocked_companions(ctx, &mut settings) {
+        notice = join_notice(notice, said);
     }
     if let Some(fp) = &fp {
         if settings.detect_version(&ctx.state, fp) {
@@ -1647,6 +1693,7 @@ mod tests {
             start_notice: Default::default(),
             updating: Default::default(),
             writable: Box::new(|_: &Path| true),
+            companion_root: Some(w._tmp.path().join("companions")),
         }
     }
 
@@ -2145,6 +2192,68 @@ mod tests {
         ));
         overview(&c).unwrap();
         assert_eq!(load(&c).unwrap().enabled.get("bad"), Some(&false));
+    }
+
+    #[test]
+    fn blocked_companion_gives_a_notice() {
+        let w = world();
+        let c = ctx(&w);
+        add_mod(&w, "bad", "1.1.8.2");
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        accept_notice(&c).unwrap();
+        let hex = "2".repeat(64);
+        let root = c.companion_root.clone().unwrap();
+        let folder = cartouche_core::companion::folder(&root, "bad");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("tool.exe"), "x").unwrap();
+        let mut settings = load(&c).unwrap();
+        settings.companions.insert(
+            "bad".into(),
+            cartouche_core::settings::InstalledCompanion {
+                version: "1.0".into(),
+                sha256: format!("sha256:{hex}"),
+            },
+        );
+        settings.save(&c.state).unwrap();
+        // Not blocked: it stays and nothing is said.
+        let o = overview(&c).unwrap();
+        assert!(folder.is_dir());
+        assert!(o
+            .notice
+            .as_deref()
+            .unwrap_or("")
+            .find("program was removed")
+            .is_none());
+
+        cartouche_core::listing::save_cache(
+            &c.state,
+            &cartouche_core::listing::ListCache {
+                fetched: 1,
+                list: None,
+                blocklist: Some(
+                    cartouche_core::listing::parse_blocklist(
+                        format!(
+                            r#"{{"format":1,"blocked":[{{"app":"wonderdraft","id":"x","repo":"*",
+                            "versions":"*","hashes":["sha256:{hex}"],"reason":"Sent map files away","date":"2026-12-20"}}]}}"#
+                        )
+                        .as_bytes(),
+                    )
+                    .unwrap(),
+                ),
+                companions: None,
+            },
+        )
+        .unwrap();
+        let o = overview(&c).unwrap();
+        assert!(!folder.exists());
+        assert!(load(&c).unwrap().companions.is_empty());
+        assert!(
+            o.notice.as_deref().unwrap().contains(
+                "Mod bad's program was removed: Sent map files away. Anything set up to start it, such as a shortcut or another app's settings, will now fail."
+            ),
+            "{:?}",
+            o.notice
+        );
     }
 
     #[test]
