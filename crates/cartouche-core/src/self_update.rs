@@ -142,14 +142,19 @@ fn plain_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// The files of the release zip for `version`, if it follows the layout:
-/// everything inside one folder `cartouche-<version>-windows-x64/`, flat,
+/// The folder every release zip holds, so an install keeps one name
+/// (`C:\Tools\Cartouche`) through updates.
+pub const TOP_FOLDER: &str = "Cartouche";
+
+/// The files of a release zip, if it follows the layout:
+/// everything inside one folder `Cartouche/` (exact case), flat,
 /// with plain names (no two alike in any case), at most 32 files, and both programs present. Programs
-/// come last, `cartouche-manager.exe` then `cartouche.exe`.
-pub fn read_release(zip: &[u8], version: &str) -> Result<Vec<ReleaseFile>, String> {
+/// come last, `cartouche-manager.exe` then `cartouche.exe`. The folder carries no
+/// version: the hash from the release's own `SHA256SUMS` binds the zip to it.
+pub fn read_release(zip: &[u8]) -> Result<Vec<ReleaseFile>, String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(zip))
         .map_err(|e| format!("the release is not a readable zip: {e}"))?;
-    let top = format!("cartouche-{version}-windows-x64");
+    let top = TOP_FOLDER;
     let mut files: Vec<ReleaseFile> = Vec::new();
     for index in 0..archive.len() {
         let mut entry = archive
@@ -159,10 +164,7 @@ pub fn read_release(zip: &[u8], version: &str) -> Result<Vec<ReleaseFile>, Strin
             .name()
             .map_err(|e| format!("the release zip has an unreadable name: {e}"))?
             .into_owned();
-        let Some(rest) = raw
-            .strip_prefix(top.as_str())
-            .and_then(|r| r.strip_prefix('/'))
-        else {
+        let Some(rest) = raw.strip_prefix(top).and_then(|r| r.strip_prefix('/')) else {
             return Err(format!("`{raw}` is not inside `{top}/`"));
         };
         if rest.is_empty() {
@@ -371,7 +373,8 @@ pub fn apply(
             "The download does not match its published SHA-256 (expected {expected_sha256}, got {actual})."
         ));
     }
-    let files = read_release(zip, version)?;
+    let files = read_release(zip)
+        .map_err(|e| format!("The Cartouche {version} download is not a release: {e}"))?;
     // 3. Stage.
     let staging = install.join(STAGING);
     if staging.is_dir() {
@@ -534,7 +537,7 @@ mod tests {
         zip_of(&refs)
     }
 
-    const TOP: &str = "cartouche-1.0.1-windows-x64";
+    const TOP: &str = "Cartouche";
 
     fn release_folder(zip: &[u8], sums_hash_hex: Option<&str>) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -646,7 +649,7 @@ mod tests {
 
     #[test]
     fn read_release_accepts_the_release_layout() {
-        let files = read_release(&under(TOP, &SIX), "1.0.1").unwrap();
+        let files = read_release(&under(TOP, &SIX)).unwrap();
         assert_eq!(files.len(), 6);
         let n = files.len();
         assert_eq!(files[n - 2].name, "cartouche-manager.exe");
@@ -659,7 +662,7 @@ mod tests {
     fn read_release_accepts_a_new_flat_file() {
         let mut names = SIX.to_vec();
         names.push("extra.dll");
-        assert_eq!(read_release(&under(TOP, &names), "1.0.1").unwrap().len(), 7);
+        assert_eq!(read_release(&under(TOP, &names)).unwrap().len(), 7);
     }
 
     #[test]
@@ -667,23 +670,20 @@ mod tests {
         let mut names = vec![format!("{TOP}/")];
         names.extend(SIX.iter().map(|n| format!("{TOP}/{n}")));
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        assert_eq!(read_release(&zip_of(&refs), "1.0.1").unwrap().len(), 6);
+        assert_eq!(read_release(&zip_of(&refs)).unwrap().len(), 6);
     }
 
     #[test]
     fn read_release_needs_the_exes_in_exact_case() {
         let names = ["README.md", "cartouche-manager.exe", "CARTOUCHE.EXE"];
-        assert!(read_release(&under(TOP, &names), "1.0.1").is_err());
+        assert!(read_release(&under(TOP, &names)).is_err());
     }
 
     #[test]
     fn read_release_allows_names_that_only_look_reserved() {
         let mut names = SIX.to_vec();
         names.extend(["console.txt", "com10.txt", "swap-started.txt", "a.older"]);
-        assert_eq!(
-            read_release(&under(TOP, &names), "1.0.1").unwrap().len(),
-            10
-        );
+        assert_eq!(read_release(&under(TOP, &names)).unwrap().len(), 10);
     }
 
     #[test]
@@ -713,13 +713,15 @@ mod tests {
             ("lpt9", with("LPT9")),
             ("swap-started", with("swap-started")),
             ("swap-done upper", with("SWAP-DONE")),
-            ("wrong top", under("cartouche-1.0.2-windows-x64", &SIX)),
+            ("versioned top", under("cartouche-1.0.1-windows-x64", &SIX)),
+            ("lowercase top", under("cartouche", &SIX)),
+            ("other top", under("Cartouche2", &SIX)),
             ("no top", zip_of(&SIX)),
             (
                 "two tops",
                 zip_of(&[
-                    "cartouche-1.0.1-windows-x64/cartouche.exe",
-                    "cartouche-1.0.1-windows-x64/cartouche-manager.exe",
+                    "Cartouche/cartouche.exe",
+                    "Cartouche/cartouche-manager.exe",
                     "other/a.txt",
                 ]),
             ),
@@ -733,15 +735,20 @@ mod tests {
             }),
             ("C: path", zip_of(&["C:/x"])),
             ("rooted path", zip_of(&["/x"])),
-            (
-                "bare dotdot",
-                zip_of(&["cartouche-1.0.1-windows-x64/..\\x"]),
-            ),
+            ("bare dotdot", zip_of(&["Cartouche/..\\x"])),
         ];
         for (label, zip) in cases {
-            assert!(read_release(&zip, "1.0.1").is_err(), "{label} must refuse");
+            assert!(read_release(&zip).is_err(), "{label} must refuse");
         }
-        assert!(read_release(b"not a zip", "1.0.1").is_err());
+        assert!(read_release(b"not a zip").is_err());
+    }
+
+    #[test]
+    fn read_release_error_names_the_folder() {
+        let err = read_release(&under("cartouche-1.0.1-windows-x64", &SIX))
+            .err()
+            .unwrap();
+        assert!(err.contains("Cartouche/"), "{err}");
     }
 
     // --- apply and recover ---
@@ -767,12 +774,9 @@ mod tests {
 
     fn new_release() -> Vec<u8> {
         zip_with(&[
-            (
-                "cartouche-1.0.1-windows-x64/cartouche-manager.exe",
-                b"new-m",
-            ),
-            ("cartouche-1.0.1-windows-x64/cartouche.exe", b"new-c"),
-            ("cartouche-1.0.1-windows-x64/INSTALL.txt", b"new-i"),
+            ("Cartouche/cartouche-manager.exe", b"new-m"),
+            ("Cartouche/cartouche.exe", b"new-c"),
+            ("Cartouche/INSTALL.txt", b"new-i"),
         ])
     }
 
@@ -842,13 +846,10 @@ mod tests {
     fn apply_marks_names_new_to_the_install() {
         let dir = old_install();
         let zip = zip_with(&[
-            ("cartouche-1.0.1-windows-x64/extra.dll", b"new-x"),
-            ("cartouche-1.0.1-windows-x64/INSTALL.txt", b"new-i"),
-            (
-                "cartouche-1.0.1-windows-x64/cartouche-manager.exe",
-                b"new-m",
-            ),
-            ("cartouche-1.0.1-windows-x64/cartouche.exe", b"new-c"),
+            ("Cartouche/extra.dll", b"new-x"),
+            ("Cartouche/INSTALL.txt", b"new-i"),
+            ("Cartouche/cartouche-manager.exe", b"new-m"),
+            ("Cartouche/cartouche.exe", b"new-c"),
         ]);
         apply(dir.path(), &zip, &sha(&zip), "1.0.1").unwrap();
         let list = fs::read_to_string(dir.path().join(STAGING).join("swap-started")).unwrap();
@@ -899,12 +900,9 @@ mod tests {
         let dir = old_install();
         let before = listing(dir.path());
         let zip = zip_with(&[
-            (
-                "cartouche-1.0.1-windows-x64/cartouche-manager.exe",
-                b"new-m",
-            ),
-            ("cartouche-1.0.1-windows-x64/cartouche.exe", b"new-c"),
-            ("cartouche-1.0.1-windows-x64/sub/INSTALL.txt", b"new-i"),
+            ("Cartouche/cartouche-manager.exe", b"new-m"),
+            ("Cartouche/cartouche.exe", b"new-c"),
+            ("Cartouche/sub/INSTALL.txt", b"new-i"),
         ]);
         assert!(apply(dir.path(), &zip, &sha(&zip), "1.0.1").is_err());
         assert_eq!(listing(dir.path()), before);

@@ -18,8 +18,9 @@ release from that release's acceptance tests.
   **Update now** downloads it, replaces Cartouche's files and restarts it;
   nothing is downloaded or changed until you press it. An update cut off
   part-way is put back at the next start, or at the next update when the
-  folder needs administrator rights (see INSTALL.txt). The manual way (the
-  release page, unzip, start the new manager) still works. The loader
+  folder needs administrator rights (see INSTALL.txt). The manual way (close
+  Cartouche, unzip the new release over the old one, start the manager)
+  still works. The loader
   updates itself once Wonderdraft is closed.
 - **Mods are not sandboxed.** They run inside Wonderdraft with full access
   to your computer (see SECURITY.md).

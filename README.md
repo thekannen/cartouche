@@ -47,8 +47,11 @@ Windows, with your own copy of Wonderdraft.
 
 1. **Download** the latest `cartouche-<version>-windows-x64.zip` from
    [Releases](https://github.com/thekannen/cartouche/releases/latest).
-2. **Unzip it** somewhere you keep programs, such as `C:\Tools\Cartouche`.
-   Keep the two `.exe` files together, in a folder only you can change.
+2. **Unzip it** into a folder where you keep programs, such as `C:\Tools`.
+   That gives you `C:\Tools\Cartouche`, which keeps its name through
+   updates. (Windows' **Extract All** suggests a new folder named after the
+   zip; change it to `C:\Tools`.) Keep the two `.exe` files together, in a
+   folder only you can change.
 3. **Run `cartouche-manager.exe`.** The first time, it opens on **Set up
    Cartouche**: choose your Wonderdraft folder (it offers
    `C:\Program Files\Wonderdraft` when it finds it), then press

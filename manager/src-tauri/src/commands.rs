@@ -3258,7 +3258,7 @@ mod tests {
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for name in ["cartouche-manager.exe", "cartouche.exe"] {
             zip.start_file(
-                format!("cartouche-{NEXT}-windows-x64/{name}"),
+                format!("Cartouche/{name}"),
                 zip::write::SimpleFileOptions::default(),
             )
             .unwrap();

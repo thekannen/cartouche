@@ -465,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "cartouche-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cartouche-core",
  "clap",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "cartouche-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "reqwest",
  "serde",
@@ -493,7 +493,7 @@ dependencies = [
 
 [[package]]
 name = "cartouche-manager"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.21.7",
  "cartouche-core",

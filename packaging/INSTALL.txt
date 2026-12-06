@@ -4,10 +4,13 @@ Cartouche: a free, unofficial mod manager for Wonderdraft
 Windows only. You need your own copy of Wonderdraft.
 
 1. Close Wonderdraft.
-2. Unzip this folder somewhere you keep programs. Keep cartouche-manager.exe
-   and cartouche.exe together, in a folder only you can change: the
-   manager runs cartouche.exe with administrator rights to write one file
-   beside Wonderdraft.
+2. Unzip it into a folder where you keep programs, such as C:\Tools: that
+   gives you C:\Tools\Cartouche, which keeps its name through updates.
+   (Windows' Extract All suggests a new folder named after the zip;
+   change it to C:\Tools.)
+   Keep cartouche-manager.exe and cartouche.exe together, in a folder only
+   you can change: the manager runs cartouche.exe with administrator
+   rights to write one file beside Wonderdraft.
 3. Run cartouche-manager.exe. The first time, it opens on "Set up
    Cartouche": choose your Wonderdraft folder (usually
    C:\Program Files\Wonderdraft) and press Install loader. Windows asks
@@ -38,10 +41,12 @@ If cartouche-manager.exe is missing afterwards, rename
 cartouche-manager.exe.old back to cartouche-manager.exe; if cartouche.exe
 is missing, rename cartouche.exe.old back to cartouche.exe.
 
-The manual way still works: use Release page, close Wonderdraft and
-Cartouche, unzip the new release, and start its cartouche-manager.exe: it
-updates its loader by itself. Then delete the old folder (and any shortcut
-to it), so the older manager is not started by mistake.
+The manual way still works: download the new release from the release
+page, close Wonderdraft and Cartouche, and unzip it into the same place
+(for example C:\Tools), replacing the files. Then start
+cartouche-manager.exe: it updates its loader by itself. If an update was
+cut off, start Cartouche once before updating by hand, so it can put the
+previous version back first.
 
 Back to plain Wonderdraft: close Wonderdraft, then press Uninstall in
 Cartouche (or delete the override.cfg that Cartouche wrote beside

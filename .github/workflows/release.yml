@@ -57,13 +57,16 @@ jobs:
         shell: pwsh
         run: |
           $v = (Select-String -Path crates/cartouche-cli/Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
-          $dir = "cartouche-$v-windows-x64"
+          # One folder, Cartouche, so an install keeps its name through updates;
+          # the zip's own name carries the version.
+          $dir = "Cartouche"
+          $zip = "cartouche-$v-windows-x64.zip"
           New-Item -ItemType Directory $dir | Out-Null
           Copy-Item target/release/cartouche-manager.exe, target/release/cartouche.exe, packaging/INSTALL.txt, LICENSE, NOTICE.md, CHANGELOG.md $dir
-          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+          Compress-Archive -Path $dir -DestinationPath $zip
           # The zip itself: its files, `cartouche --version`, and an install
           # and uninstall on a stand-in Godot project.
-          python tools/release.py smoke "$dir.zip"
+          python tools/release.py smoke $zip
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

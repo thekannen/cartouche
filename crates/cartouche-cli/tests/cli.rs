@@ -662,7 +662,7 @@ fn release_zip() -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for name in RELEASE_FILES {
         zip.start_file(
-            format!("cartouche-1.0.1-windows-x64/{name}"),
+            format!("Cartouche/{name}"),
             zip::write::SimpleFileOptions::default(),
         )
         .unwrap();

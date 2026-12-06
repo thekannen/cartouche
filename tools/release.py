@@ -114,11 +114,16 @@ def run_program(args: list[str]) -> tuple[int, str]:
     return done.returncode, done.stdout + done.stderr
 
 
+# The folder every release zip holds (the in-app updater requires it), so an
+# install keeps one name through updates. The zip's own name carries the version.
+TOP = "Cartouche"
+
+
 def zip_problems(zip_path: Path, version: str) -> list[str]:
-    top = f"cartouche-{version}-windows-x64"
+    top = TOP
     problems = []
-    if zip_path.name != f"{top}.zip":
-        problems.append(f"zip name {zip_path.name} is not {top}.zip")
+    if zip_path.name != f"cartouche-{version}-windows-x64.zip":
+        problems.append(f"zip name {zip_path.name} is not cartouche-{version}-windows-x64.zip")
     with zipfile.ZipFile(zip_path) as bundle:
         # orig_filename: on Windows, zipfile turns `\` into `/` in `filename`.
         names = [i.orig_filename for i in bundle.infolist() if not i.orig_filename.endswith("/")]
@@ -130,7 +135,7 @@ def zip_problems(zip_path: Path, version: str) -> list[str]:
             continue
         path = PurePosixPath(name)
         if path.is_absolute() or ".." in path.parts or len(path.parts) != 2 or path.parts[0] != top:
-            problems.append(f"unexpected path in the zip: {name}")
+            problems.append(f"unexpected path in the zip (everything goes in {TOP}/): {name}")
         else:
             files.add(path.parts[1])
     missing = sorted(set(ZIP_FILES) - files)
@@ -149,7 +154,7 @@ def smoke(zip_path: Path, version: str, run=run_program) -> list[str]:
     problems = zip_problems(zip_path, version)
     if problems:
         return problems
-    top = f"cartouche-{version}-windows-x64"
+    top = TOP
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         with zipfile.ZipFile(zip_path) as bundle:

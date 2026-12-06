@@ -118,7 +118,7 @@ class SmokeTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = pathlib.Path(tmp.name)
         self.zip = self.dir / "cartouche-1.2.3-windows-x64.zip"
-        make_zip(self.zip, "cartouche-1.2.3-windows-x64", release.ZIP_FILES)
+        make_zip(self.zip, "Cartouche", release.ZIP_FILES)
 
     def test_a_good_zip_passes(self):
         cli = FakeCli("1.2.3")
@@ -132,7 +132,7 @@ class SmokeTests(unittest.TestCase):
         self.assertTrue(any("name" in p for p in problems), problems)
 
     def test_missing_extra_and_unsafe_files_are_refused(self):
-        make_zip(self.zip, "cartouche-1.2.3-windows-x64", [*release.ZIP_FILES[1:], "extra.dll"])
+        make_zip(self.zip, "Cartouche", [*release.ZIP_FILES[1:], "extra.dll"])
         problems = release.smoke(self.zip, "1.2.3", FakeCli("1.2.3"))
         self.assertTrue(any("missing" in p and "cartouche-manager.exe" in p for p in problems), problems)
         self.assertTrue(any("unexpected" in p and "extra.dll" in p for p in problems), problems)
@@ -143,7 +143,7 @@ class SmokeTests(unittest.TestCase):
 
     def test_a_backslash_in_an_entry_is_refused(self):
         # The in-app updater refuses any entry with `\`; so must the smoke.
-        top = "cartouche-1.2.3-windows-x64"
+        top = "Cartouche"
         with zipfile.ZipFile(self.zip, "w") as bundle:
             for name in release.ZIP_FILES:
                 info = zipfile.ZipInfo(f"{top}/{name}")
@@ -153,6 +153,12 @@ class SmokeTests(unittest.TestCase):
                 bundle.writestr(info, b"x")
         problems = release.zip_problems(self.zip, "1.2.3")
         self.assertTrue(any("\\" in p and "cartouche.exe" in p for p in problems), problems)
+
+    def test_a_versioned_folder_is_refused(self):
+        make_zip(self.zip, "cartouche-1.2.3-windows-x64", release.ZIP_FILES)
+        problems = release.zip_problems(self.zip, "1.2.3")
+        self.assertTrue(problems)
+        self.assertTrue(any("Cartouche/" in p for p in problems), problems)
 
     def test_a_wrong_cli_version_or_loader_version_fails(self):
         self.assertTrue(release.smoke(self.zip, "1.2.3", FakeCli("1.2.2")))
