@@ -9,7 +9,7 @@ offers it only when the list has approved that exact file.
 - The install dialog asks "Also install the program" and says what it is.
   Cartouche downloads it, checks its SHA-256 and unpacks it into
   `%LOCALAPPDATA%\Cartouche\companions\<mod id>`. It never starts it.
-- The mod's row has a **Program folder** button.
+- The installed mod's details have a **Program folder** button.
 - If the program changes in a new release, Cartouche asks again. If you
   decline, it remembers that until the program changes.
 - Removing the mod removes its program. So does blocking the mod, or the

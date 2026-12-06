@@ -556,7 +556,7 @@ to Wonderdraft. Add a `companion` object to the release `mod.json`:
 
 ```json
 "companion": {
-  "download": "https://github.com/someone/my-mod/releases/download/1.0.0/my-mod-companion-1.0.0-windows-x64.zip",
+  "download": "https://github.com/someone/my-mod/releases/download/1.0.0/companion-windows-x64.zip",
   "sha256": "<64 hex digits>",
   "platform": "windows-x64"
 }
@@ -1795,7 +1795,7 @@ separate program that comes with the mod.
 | --- | --- | --- | --- |
 | `companion.download` | String | yes, inside `companion` | The `https://` address of a ZIP in the same repository's release as the mod. |
 | `companion.sha256` | String | yes, inside `companion` | The ZIP's SHA-256 as 64 hex digits. |
-| `companion.platform` | String | yes, inside `companion` | `windows-x64`. Cartouche skips a companion made for another platform and says so. |
+| `companion.platform` | String | yes, inside `companion` | `windows-x64`. Cartouche does not offer a companion made for another platform; the install dialog says so. |
 
 Cartouche offers a companion only for a mod installed from the community
 list, and only when the list has approved its hash. It never starts it. The

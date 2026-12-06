@@ -84,7 +84,7 @@ to Wonderdraft. Add a `companion` object to the release `mod.json`:
 
 ```json
 "companion": {
-  "download": "https://github.com/someone/my-mod/releases/download/1.0.0/my-mod-companion-1.0.0-windows-x64.zip",
+  "download": "https://github.com/someone/my-mod/releases/download/1.0.0/companion-windows-x64.zip",
   "sha256": "<64 hex digits>",
   "platform": "windows-x64"
 }

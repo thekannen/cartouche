@@ -96,9 +96,9 @@ classes, with undo.
 Mods are GDScript running inside Wonderdraft, with the same access to your
 computer as Wonderdraft itself. Cartouche checks a mod's package, but it
 can't review what a script does. Install mods from people you trust. Mod
-authors are responsible for their own mods. A companion program is a separate program you choose to install; Cartouche
-never starts it. Cartouche itself sends nothing about
-you.
+authors are responsible for their own mods. A companion program is a
+separate program you choose to install; Cartouche never starts it.
+Cartouche itself sends nothing about you.
 [SECURITY.md](SECURITY.md) explains what it trusts and how to report a
 problem, [PRIVACY.md](PRIVACY.md) lists every network request it makes, and
 [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) lists what it doesn't do yet.

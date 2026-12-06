@@ -52,7 +52,7 @@ separate program that comes with the mod.
 | --- | --- | --- | --- |
 | `companion.download` | String | yes, inside `companion` | The `https://` address of a ZIP in the same repository's release as the mod. |
 | `companion.sha256` | String | yes, inside `companion` | The ZIP's SHA-256 as 64 hex digits. |
-| `companion.platform` | String | yes, inside `companion` | `windows-x64`. Cartouche skips a companion made for another platform and says so. |
+| `companion.platform` | String | yes, inside `companion` | `windows-x64`. Cartouche does not offer a companion made for another platform; the install dialog says so. |
 
 Cartouche offers a companion only for a mod installed from the community
 list, and only when the list has approved its hash. It never starts it. The
