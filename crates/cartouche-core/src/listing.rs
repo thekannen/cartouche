@@ -506,6 +506,14 @@ pub fn check_companion(repo: &str, c: &Companion) -> Result<Url, String> {
     check_download(repo, &c.download)
 }
 
+/// Whether `bytes` open as a ZIP (the central directory is read; nothing is
+/// extracted).
+pub fn check_zip_opens(bytes: &[u8]) -> Result<(), String> {
+    zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map(|_| ())
+        .map_err(|e| format!("The companion's ZIP can't be read: {e}"))
+}
+
 /// A hash as `"sha256:<64 lowercase hex>"`, from bare hex (any case, any
 /// surrounding whitespace) or an already prefixed spelling.
 pub fn hash_key(hex: &str) -> String {

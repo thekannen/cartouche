@@ -467,7 +467,7 @@ fn stage_download(
 ) -> Result<StagedMod, String> {
     let mut zip = tempfile::tempfile().map_err(text)?;
     let (_, digest) = copy_capped(body, &mut zip, deadline, package::MAX_ARCHIVE_BYTES)?;
-    check_digest(target.sha256.as_deref(), &digest)?;
+    check_digest(target.sha256.as_deref(), &digest, "ZIP")?;
     zip.rewind().map_err(text)?;
     let staged = package::stage(state, zip).map_err(text)?;
     if target

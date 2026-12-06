@@ -487,6 +487,99 @@ fn check_listing(release: &Path, args: &[&str]) -> Output {
     )
 }
 
+const COMPANION_DOWNLOAD: &str =
+    "https://github.com/x/hello/releases/download/v1/hello-companion.zip";
+
+/// A release folder that declares a companion: `companion.zip` holds `bytes`,
+/// and the manifest names `declared` (or the bytes' own hash) as its sha256.
+fn release_with_companion(bytes: &[u8], declared: Option<&str>) -> tempfile::TempDir {
+    use sha2::Digest;
+    let dir = release_dir(&[], DOWNLOAD);
+    let real: String = sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("mod.json")).unwrap()).unwrap();
+    manifest["companion"] = serde_json::json!({
+        "download": COMPANION_DOWNLOAD,
+        "sha256": declared.unwrap_or(&real),
+        "platform": "windows-x64",
+    });
+    fs::write(
+        dir.path().join("mod.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    fs::write(dir.path().join("companion.zip"), bytes).unwrap();
+    dir
+}
+
+fn a_zip() -> Vec<u8> {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("tool.exe", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"fixture").unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn check_listing_prints_the_companion() {
+    use sha2::Digest;
+    let bytes = a_zip();
+    let release = release_with_companion(&bytes, None);
+    let out = check_listing(release.path(), &["x/hello", "--id", "hello"]);
+    ok(&out);
+    let hex: String = sha2::Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let line = format!("companion: sha256:{hex} {COMPANION_DOWNLOAD}");
+    let said = stdout(&out);
+    assert_eq!(said.lines().filter(|l| *l == line).count(), 1, "{said}");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn check_listing_refuses_a_companion_hash_mismatch() {
+    let release = release_with_companion(&a_zip(), Some(&"0".repeat(64)));
+    let out = check_listing(release.path(), &["x/hello", "--id", "hello"]);
+    assert_eq!(out.status.code(), Some(1));
+    let said = stdout(&out);
+    assert!(
+        said.lines()
+            .any(|l| l.contains("companion") && l.contains("sha256")),
+        "{said}"
+    );
+    assert!(!said.contains("companion: sha256:"), "{said}");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn check_listing_refuses_a_companion_that_is_not_a_zip() {
+    let release = release_with_companion(b"not a zip at all", None);
+    let out = check_listing(release.path(), &["x/hello", "--id", "hello"]);
+    assert_eq!(out.status.code(), Some(1));
+    let said = stdout(&out);
+    assert!(
+        said.lines()
+            .any(|l| l.contains("companion") && l.contains("ZIP")),
+        "{said}"
+    );
+    assert!(!said.contains("companion: sha256:"), "{said}");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn check_listing_without_companion_prints_no_line() {
+    let release = release_dir(&[], DOWNLOAD);
+    let out = check_listing(release.path(), &["x/hello", "--id", "hello"]);
+    ok(&out);
+    assert!(!stdout(&out).contains("companion"), "{}", stdout(&out));
+}
+
 /// The offline folder is honoured only in debug builds (`cargo test --release` skips these).
 #[cfg(debug_assertions)]
 #[test]

@@ -199,12 +199,13 @@ fn size(bytes: u64) -> String {
     }
 }
 
-pub fn check_digest(expected: Option<&str>, actual: &[u8; 32]) -> Result<(), String> {
+/// Checks `actual` against the manifest's `expected` sha256; `what` names the
+/// download in the message ("ZIP", "companion").
+pub fn check_digest(expected: Option<&str>, actual: &[u8; 32], what: &str) -> Result<(), String> {
     match expected {
-        Some(expected) if !expected.eq_ignore_ascii_case(&hex(actual)) => Err(
-            "The downloaded ZIP does not match the release manifest's sha256. Nothing was installed."
-                .into(),
-        ),
+        Some(expected) if !expected.eq_ignore_ascii_case(&hex(actual)) => Err(format!(
+            "The downloaded {what} does not match the release manifest's sha256. Nothing was installed."
+        )),
         _ => Ok(()),
     }
 }
@@ -621,10 +622,13 @@ mod tests {
         assert_eq!(count, 9);
         assert_eq!(out, b"zip bytes");
         let right = hex(&Sha256::digest(b"zip bytes"));
-        assert!(check_digest(Some(&right), &digest).is_ok());
-        assert!(check_digest(None, &digest).is_ok());
-        let error = check_digest(Some(&"0".repeat(64)), &digest).unwrap_err();
+        assert!(check_digest(Some(&right), &digest, "ZIP").is_ok());
+        assert!(check_digest(None, &digest, "ZIP").is_ok());
+        let error = check_digest(Some(&"0".repeat(64)), &digest, "ZIP").unwrap_err();
         assert!(error.contains("sha256"), "{error}");
+        assert!(error.contains("downloaded ZIP"), "{error}");
+        let error = check_digest(Some(&"0".repeat(64)), &digest, "companion").unwrap_err();
+        assert!(error.contains("downloaded companion"), "{error}");
     }
 
     #[test]

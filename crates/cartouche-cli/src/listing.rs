@@ -4,18 +4,27 @@
 //! fetches what they read, and asks GitHub about the licence and README.
 //! The checks catch mistakes, not malice.
 
-use cartouche_core::listing::{self, check_download, check_release, check_release_manifest};
+use cartouche_core::listing::{
+    self, check_companion, check_download, check_release, check_release_manifest, check_zip_opens,
+    hash_key,
+};
 use cartouche_core::net::{self, Client, FetchError, TOTAL_DOWNLOAD_TIME};
 use cartouche_core::package::{MAX_ARCHIVE_BYTES, MAX_MANIFEST_BYTES};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use url::Url;
 
 /// What passed: the release's id and version.
 pub struct Passed {
     pub id: String,
     pub version: String,
+    /// The release's companion: its `hash_key` and download address.
+    pub companion: Option<(String, Url)>,
 }
+
+/// The most a companion's ZIP may be (256 MiB).
+const MAX_COMPANION_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Where the release comes from: GitHub, or (debug builds only, for tests)
 /// a folder holding `mod.json` and the ZIP its `download` names.
@@ -108,6 +117,17 @@ pub fn check_listing(repo: &str, id: Option<&str>) -> Result<Passed, Vec<String>
         }
     };
 
+    let mut companion = None;
+    if let Some(c) = &release.companion {
+        // A companion that `check_release_manifest` refused is reported there.
+        if let (Ok(url), Ok(hex)) = (check_companion(repo, c), c.sha256_hex()) {
+            match fetch_companion(&source, &url, &hex) {
+                Ok(()) => companion = Some((hash_key(&hex), url)),
+                Err(e) => problems.push(e),
+            }
+        }
+    }
+
     if let Source::Github(client) = &source {
         problems.extend(repo_problems(client, repo));
     }
@@ -115,10 +135,31 @@ pub fn check_listing(repo: &str, id: Option<&str>) -> Result<Passed, Vec<String>
         Ok(Passed {
             id: release.manifest.id,
             version: release.manifest.version,
+            companion,
         })
     } else {
         Err(problems)
     }
+}
+
+/// Fetches the companion's ZIP, checks its sha256 against `hex` and that it
+/// opens as a ZIP.
+fn fetch_companion(source: &Source, url: &Url, hex: &str) -> Result<(), String> {
+    let mut bytes = Vec::new();
+    let from: Box<dyn Read> = match source {
+        Source::Offline(dir) => Box::new(
+            std::fs::File::open(dir.join("companion.zip"))
+                .map_err(|e| format!("Couldn't read the companion ({url}): {e}"))?,
+        ),
+        Source::Github(client) => Box::new(
+            net::response(client, url, deadline())
+                .map_err(|e| format!("Couldn't download the companion ({url}): {e}"))?,
+        ),
+    };
+    let (_, digest) = net::copy_capped(from, &mut bytes, deadline(), MAX_COMPANION_BYTES)
+        .map_err(|e| format!("Couldn't download the companion ({url}): {e}"))?;
+    net::check_digest(Some(hex), &digest, "companion")?;
+    check_zip_opens(&bytes)
 }
 
 /// The licence (GitHub's detected SPDX id, on the OSI list) and the README,

@@ -668,6 +668,9 @@ fn check_listing(repo: &str, id: Option<&str>) -> Done {
                 "{repo}: listing checks passed for {} {}.",
                 passed.id, passed.version
             );
+            if let Some((hash, url)) = &passed.companion {
+                println!("companion: {hash} {url}");
+            }
             Ok(())
         }
         Err(problems) => {

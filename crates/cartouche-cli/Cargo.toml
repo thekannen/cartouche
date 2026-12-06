@@ -18,6 +18,8 @@ clap = { version = "4", features = ["derive"] }
 cartouche-core = { path = "../cartouche-core", features = ["net"] }
 # `remove` moves mods to the Recycle Bin (MIT).
 trash = "5"
+# The companion address `check-listing` reports (already in the tree through core).
+url = "2"
 
 [build-dependencies]
 # cartouche.exe's Windows version resource and manifest (MIT; already in the
