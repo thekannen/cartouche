@@ -21,7 +21,7 @@ use cartouche_core::plan::{self, ModRow, Plan, RowStatus};
 use cartouche_core::remove;
 use cartouche_core::running;
 use cartouche_core::self_update::{self, Downloaded, Recovered};
-use cartouche_core::settings::Settings;
+use cartouche_core::settings::{InstalledCompanion, Settings};
 use cartouche_core::state::StateDir;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -1167,7 +1167,8 @@ pub fn open_docs(ctx: &Ctx, url: &str) -> Result<(), String> {
 }
 
 /// Removes an installed mod (to the Recycle Bin), and its `data` folder too
-/// when `with_data`; forgets it in settings and rewrites `plan.json`.
+/// when `with_data`; deletes its companion folder; forgets it in settings
+/// and rewrites `plan.json`.
 pub fn remove_mod(ctx: &Ctx, id: &str, with_data: bool) -> Answer {
     check_id(id)?;
     if (ctx.running)() {
@@ -1176,8 +1177,12 @@ pub fn remove_mod(ctx: &Ctx, id: &str, with_data: bool) -> Answer {
     let mut settings = load(ctx)?;
     let removed = remove::remove_mod(&ctx.state, &mut settings, id, with_data, &*ctx.discard)
         .map_err(text)?;
+    let companion_kept = remove_companion(ctx, &mut settings, id);
     let overview = commit(ctx, &settings)?;
     let mut notice = format!("Removed {}: it is in the Recycle Bin.", removed.name);
+    if let Some(why) = companion_kept {
+        notice.push_str(&format!(" Its program stays: {why}"));
+    }
     if removed.data_removed {
         notice.push_str(" Its saved data went with it.");
     } else if let Some(why) = removed.data_error {
@@ -1189,6 +1194,28 @@ pub fn remove_mod(ctx: &Ctx, id: &str, with_data: bool) -> Answer {
         ));
     }
     Ok(with_notice(overview, notice))
+}
+
+/// Deletes a removed mod's companion folder and forgets it and any decline.
+/// Says why when the folder could not be deleted (its record then stays).
+fn remove_companion(ctx: &Ctx, settings: &mut Settings, id: &str) -> Option<String> {
+    settings.companion_declined.remove(id);
+    let Some(root) = &ctx.companion_root else {
+        return settings
+            .companions
+            .contains_key(id)
+            .then(|| "Cartouche has no folder to keep programs in.".to_string());
+    };
+    match cartouche_core::companion::remove(root, id) {
+        Ok(_) => {
+            settings.companions.remove(id);
+            None
+        }
+        Err(e) => Some(format!(
+            "{e}. Its folder is {}.",
+            cartouche_core::companion::folder(root, id).display()
+        )),
+    }
 }
 
 /// The executable to store for `target`: `CARTOUCHE_EXE` wins (as `--exe`),
@@ -1346,11 +1373,58 @@ pub fn open_developer_logs(ctx: &Ctx) -> Result<(), String> {
     (ctx.open)(run.root())
 }
 
+/// What became of a companion the owner chose to install with its mod.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CompanionResult {
+    pub installed: bool,
+    /// The companion's folder, once it is in place.
+    pub folder: Option<String>,
+    /// Why it is not installed (or not recorded); the mod is installed either way.
+    pub problem: Option<String>,
+}
+
+/// `install_mod`'s answer to the window: the overview, plus what became of
+/// the companion when one was to be installed (`None` otherwise).
+#[derive(Debug, Serialize)]
+pub struct InstallAnswer {
+    #[serde(flatten)]
+    pub overview: Overview,
+    pub companion: Option<CompanionResult>,
+}
+
+/// A mod just installed: the overview, the companion's outcome if it is
+/// already known, and the companion still to download (`finish_install`).
+pub struct Installed {
+    pub overview: Overview,
+    pub companion: Option<CompanionResult>,
+    pub job: Option<packages::CompanionJob>,
+}
+
+fn companion_failed(problem: String) -> CompanionResult {
+    CompanionResult {
+        installed: false,
+        folder: None,
+        problem: Some(format!(
+            "Its program was not installed: {}",
+            problem.replace(" Nothing was installed.", "")
+        )),
+    }
+}
+
 /// Installs a staged package and records its source (a ZIP by its file name).
 /// An update keeps the mod's on/off setting and its data folder.
-pub fn install_mod(ctx: &Ctx, staged: Staged) -> Answer {
+///
+/// A companion the owner was asked about (`Offer`, `Changed`) is recorded as
+/// declined without `with_companion`; with it, it becomes the returned job,
+/// downloaded without the context held, then `finish_install`. A companion
+/// problem never undoes the mod.
+pub fn install_mod(ctx: &Ctx, staged: Staged, with_companion: bool) -> Result<Installed, String> {
     let mut settings = load(ctx)?;
-    let Staged { package, source } = staged;
+    let Staged {
+        package,
+        source,
+        companion,
+    } = staged;
     let replacing = package.replacing;
     if replacing && (ctx.running)() {
         return Err(
@@ -1362,10 +1436,43 @@ pub fn install_mod(ctx: &Ctx, staged: Staged) -> Answer {
         settings.enabled.insert(manifest.id.clone(), false);
         settings.forced.remove(&manifest.id);
     }
+    let repo = match &source {
+        Some(ModSource::Listed { repo }) => Some(repo.clone()),
+        _ => None,
+    };
     match source {
         Some(source) => settings.sources.insert(manifest.id.clone(), source),
         None => settings.sources.remove(&manifest.id),
     };
+    let asked = companion.filter(|(_, state)| {
+        matches!(
+            state,
+            packages::OfferState::Offer | packages::OfferState::Changed
+        )
+    });
+    let mut result = None;
+    let mut job = None;
+    if let (Some((companion, _)), Some(repo)) = (asked, repo) {
+        match companion.sha256_hex() {
+            Err(problem) => result = Some(companion_failed(problem)),
+            Ok(hex) if !with_companion => {
+                settings
+                    .companion_declined
+                    .insert(manifest.id.clone(), core_listing::hash_key(&hex));
+            }
+            Ok(hex) => match companion_job(ctx, &repo, &companion, &hex) {
+                Ok(url) => {
+                    job = Some(packages::CompanionJob {
+                        id: manifest.id.clone(),
+                        version: manifest.version.clone(),
+                        url,
+                        sha256: hex,
+                    })
+                }
+                Err(problem) => result = Some(companion_failed(problem)),
+            },
+        }
+    }
     let overview = commit(ctx, &settings)?;
     let notice = if replacing {
         format!(
@@ -1375,7 +1482,109 @@ pub fn install_mod(ctx: &Ctx, staged: Staged) -> Answer {
     } else {
         format!("Installed {}. Turn it on when you're ready.", manifest.name)
     };
-    Ok(with_notice(overview, notice))
+    Ok(Installed {
+        overview: with_notice(overview, notice),
+        companion: result,
+        job,
+    })
+}
+
+/// The companion's download address, once it is checked again against the
+/// cached list (approved, not blocked) and a folder for it exists.
+fn companion_job(
+    ctx: &Ctx,
+    repo: &str,
+    companion: &core_listing::Companion,
+    hex: &str,
+) -> Result<reqwest::Url, String> {
+    if ctx.companion_root.is_none() {
+        return Err("Cartouche has no folder to keep programs in.".into());
+    }
+    let url = core_listing::check_companion(repo, companion)?;
+    let cache = core_listing::load_cache(&ctx.state);
+    let approvals = cache.as_ref().and_then(|c| c.companions.as_ref());
+    if !core_listing::is_approved(approvals, repo, hex) {
+        return Err("the community list has not approved it.".into());
+    }
+    if let Some(entry) = cache
+        .as_ref()
+        .and_then(|c| c.blocklist.as_ref())
+        .and_then(|list| core_listing::companion_blocked(list, hex))
+    {
+        return Err(format!("the community list blocks it: {}", entry.reason));
+    }
+    Ok(url)
+}
+
+/// Unpacks the downloaded companion (`fetched`, from
+/// `packages::fetch_companion_detached`) into its folder and records it,
+/// clearing any decline. The mod stays installed whatever happens here.
+pub fn finish_install(
+    ctx: &Ctx,
+    installed: Installed,
+    fetched: Option<Result<std::fs::File, String>>,
+) -> InstallAnswer {
+    let Installed {
+        overview,
+        mut companion,
+        job,
+    } = installed;
+    if let (Some(job), Some(fetched)) = (job, fetched) {
+        companion = Some(place_companion(ctx, &job, fetched));
+    }
+    InstallAnswer {
+        overview,
+        companion,
+    }
+}
+
+fn place_companion(
+    ctx: &Ctx,
+    job: &packages::CompanionJob,
+    fetched: Result<std::fs::File, String>,
+) -> CompanionResult {
+    let Some(root) = &ctx.companion_root else {
+        return companion_failed("Cartouche has no folder to keep programs in.".into());
+    };
+    let folder = match fetched
+        .and_then(|file| cartouche_core::companion::install(root, &job.id, file).map_err(text))
+    {
+        Ok(folder) => folder,
+        Err(problem) => return companion_failed(problem),
+    };
+    let recorded = load(ctx).and_then(|mut settings| {
+        settings.companions.insert(
+            job.id.clone(),
+            InstalledCompanion {
+                version: job.version.clone(),
+                sha256: core_listing::hash_key(&job.sha256),
+            },
+        );
+        settings.companion_declined.remove(&job.id);
+        settings.save(&ctx.state).map_err(text)?;
+        replan(ctx, &settings)
+    });
+    CompanionResult {
+        installed: true,
+        folder: Some(folder.display().to_string()),
+        problem: recorded
+            .err()
+            .map(|e| format!("Its program is in place, but Cartouche could not record it: {e}")),
+    }
+}
+
+/// Opens a mod's companion folder, only when it is a folder.
+pub fn open_companion_folder(ctx: &Ctx, id: &str) -> Result<(), String> {
+    check_id(id)?;
+    let root = ctx
+        .companion_root
+        .as_ref()
+        .ok_or("Cartouche has no folder to keep programs in.")?;
+    let folder = cartouche_core::companion::folder(root, id);
+    if !folder.is_dir() {
+        return Err(format!("{id} has no program folder."));
+    }
+    (ctx.open)(&folder)
 }
 
 pub fn set_enabled(ctx: &Ctx, id: &str, on: bool) -> Answer {
@@ -1847,11 +2056,263 @@ mod tests {
         Staged {
             package: cartouche_core::package::stage(&c.state, file).unwrap(),
             source,
+            companion: None,
         }
     }
 
     fn listed(repo: &str) -> ModSource {
         ModSource::Listed { repo: repo.into() }
+    }
+
+    /// `install_mod` without a companion, as most tests need it.
+    fn install_plain(c: &Ctx, staged: Staged) -> Answer {
+        install_mod(c, staged, false).map(|done| done.overview)
+    }
+
+    /// A companion ZIP with one file, named `entry`.
+    fn companion_zip(entry: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(entry, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"not really a program").unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn hex_of(bytes: &[u8]) -> String {
+        let far = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let (_, digest) =
+            cartouche_core::net::copy_capped(bytes, &mut std::io::sink(), far, u64::MAX).unwrap();
+        cartouche_core::net::hex(&digest)
+    }
+
+    /// Approves `hex` for `x/hello` in the cached list (nothing blocked).
+    fn approve(c: &Ctx, hex: &str) {
+        use cartouche_core::listing::{parse_blocklist, parse_companions, save_cache, ListCache};
+        save_cache(
+            &c.state,
+            &ListCache {
+                fetched: 1,
+                list: None,
+                blocklist: Some(parse_blocklist(br#"{"format":1,"blocked":[]}"#).unwrap()),
+                companions: Some(
+                    parse_companions(
+                        format!(
+                            r#"{{"format":1,"approved":[{{"app":"wonderdraft","repo":"x/hello",
+                            "sha256":"sha256:{hex}","date":"2026-12-06","by":"virustotal"}}]}}"#
+                        )
+                        .as_bytes(),
+                    )
+                    .unwrap(),
+                ),
+            },
+        )
+        .unwrap();
+    }
+
+    /// `hello` 1.1 from the list, offering a companion with hash `hex`.
+    fn staged_with_companion(w: &World, c: &Ctx, hex: &str) -> Staged {
+        let mut s = staged(w, c, "hello", "1.1", Some(listed("x/hello")));
+        s.companion = Some((
+            cartouche_core::listing::Companion {
+                download: "https://github.com/x/hello/releases/download/v1.1/tool.zip".into(),
+                sha256: hex.into(),
+                platform: cartouche_core::listing::COMPANION_PLATFORM.into(),
+            },
+            packages::OfferState::Offer,
+        ));
+        s
+    }
+
+    /// The window's install, with the companion's bytes (or a download
+    /// error) standing in for the network, through the same checks.
+    fn install_with(
+        c: &Ctx,
+        s: Staged,
+        with_companion: bool,
+        bytes: Result<Vec<u8>, String>,
+    ) -> InstallAnswer {
+        let done = install_mod(c, s, with_companion).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let fetched = done.job.clone().map(|job| {
+            bytes.and_then(|b| packages::stage_companion(&b[..], &job.sha256, deadline))
+        });
+        finish_install(c, done, fetched)
+    }
+
+    #[test]
+    fn install_with_companion_records_it() {
+        let w = world();
+        let c = ctx(&w);
+        let zip = companion_zip("tool.exe");
+        let hex = hex_of(&zip);
+        approve(&c, &hex);
+        let mut settings = Settings::default();
+        settings
+            .companion_declined
+            .insert("hello".into(), format!("sha256:{}", "9".repeat(64)));
+        settings.save(&c.state).unwrap();
+
+        let answer = install_with(&c, staged_with_companion(&w, &c, &hex), true, Ok(zip));
+        let folder = cartouche_core::companion::folder(c.companion_root.as_ref().unwrap(), "hello");
+        assert_eq!(
+            answer.companion,
+            Some(CompanionResult {
+                installed: true,
+                folder: Some(folder.display().to_string()),
+                problem: None,
+            })
+        );
+        assert!(folder.join("tool.exe").is_file());
+        assert!(w.state.join("mods").join("hello").is_dir());
+        let settings = load(&c).unwrap();
+        assert_eq!(
+            settings.companions.get("hello"),
+            Some(&cartouche_core::settings::InstalledCompanion {
+                version: "1.1".into(),
+                sha256: format!("sha256:{hex}"),
+            })
+        );
+        assert!(
+            settings.companion_declined.is_empty(),
+            "the decline is cleared"
+        );
+        // The window's answer is the overview plus the companion's outcome.
+        let value = serde_json::to_value(&answer).unwrap();
+        assert!(value["rows"].is_array());
+        assert_eq!(value["companion"]["installed"], true);
+    }
+
+    #[test]
+    fn install_without_companion_records_decline() {
+        let w = world();
+        let c = ctx(&w);
+        let hex = "1".repeat(64);
+        approve(&c, &hex);
+        let s = staged_with_companion(&w, &c, &hex.to_uppercase());
+        let answer = install_with(&c, s, false, Err("no download expected".into()));
+        assert_eq!(answer.companion, None);
+        assert!(w.state.join("mods").join("hello").is_dir());
+        let settings = load(&c).unwrap();
+        assert!(settings.companions.is_empty());
+        assert_eq!(
+            settings.companion_declined.get("hello"),
+            Some(&format!("sha256:{hex}"))
+        );
+        let folder = cartouche_core::companion::folder(c.companion_root.as_ref().unwrap(), "hello");
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn companion_download_failure_keeps_the_mod() {
+        let w = world();
+        let c = ctx(&w);
+        let zip = companion_zip("tool.exe");
+        let hex = hex_of(&zip);
+        approve(&c, &hex);
+        // A download that fails outright, then one with the wrong bytes.
+        for bytes in [
+            Err("The connection was reset.".to_string()),
+            Ok(b"other".to_vec()),
+        ] {
+            let answer = install_with(&c, staged_with_companion(&w, &c, &hex), true, bytes);
+            let result = answer.companion.unwrap();
+            assert!(!result.installed);
+            assert_eq!(result.folder, None);
+            let problem = result.problem.unwrap();
+            assert!(
+                problem.starts_with("Its program was not installed"),
+                "{problem}"
+            );
+            assert!(!problem.contains("Nothing was installed"), "{problem}");
+            assert!(w.state.join("mods").join("hello").is_dir(), "the mod stays");
+            assert_eq!(answer.overview.rows[0].id, "hello");
+            assert!(load(&c).unwrap().companions.is_empty());
+        }
+    }
+
+    #[test]
+    fn refused_companion_zip_keeps_the_mod_and_says_why() {
+        let w = world();
+        let c = ctx(&w);
+        let zip = companion_zip("../escape.exe");
+        let hex = hex_of(&zip);
+        approve(&c, &hex);
+        let answer = install_with(&c, staged_with_companion(&w, &c, &hex), true, Ok(zip));
+        let result = answer.companion.unwrap();
+        assert!(!result.installed);
+        let problem = result.problem.unwrap();
+        assert!(
+            problem.starts_with("Its program was not installed: "),
+            "{problem}"
+        );
+        assert!(w.state.join("mods").join("hello").is_dir());
+        assert!(load(&c).unwrap().companions.is_empty());
+
+        // No folder for programs at all: said, never a panic; the mod stays.
+        let mut c = ctx(&w);
+        c.companion_root = None;
+        let answer = install_with(
+            &c,
+            staged_with_companion(&w, &c, &hex),
+            true,
+            Ok(Vec::new()),
+        );
+        let result = answer.companion.unwrap();
+        assert!(!result.installed);
+        assert!(result.problem.is_some());
+        assert!(w.state.join("mods").join("hello").is_dir());
+    }
+
+    #[test]
+    fn remove_mod_removes_companion() {
+        let w = world();
+        let c = ctx(&w);
+        let zip = companion_zip("tool.exe");
+        let hex = hex_of(&zip);
+        approve(&c, &hex);
+        install_with(&c, staged_with_companion(&w, &c, &hex), true, Ok(zip));
+        let folder = cartouche_core::companion::folder(c.companion_root.as_ref().unwrap(), "hello");
+        assert!(folder.is_dir());
+        let mut settings = load(&c).unwrap();
+        settings
+            .companion_declined
+            .insert("hello".into(), format!("sha256:{}", "9".repeat(64)));
+        settings.save(&c.state).unwrap();
+
+        remove_mod(&c, "hello", false).unwrap();
+        assert!(!folder.exists());
+        let settings = load(&c).unwrap();
+        assert!(settings.companions.is_empty());
+        assert!(settings.companion_declined.is_empty());
+    }
+
+    #[test]
+    fn open_companion_folder_opens_only_a_folder() {
+        let w = world();
+        let mut c = ctx(&w);
+        let opened = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let log = opened.clone();
+        c.open = Box::new(move |p: &Path| {
+            log.lock().unwrap().push(p.to_path_buf());
+            Ok(())
+        });
+        let root = c.companion_root.clone().unwrap();
+        // Missing: nothing opens.
+        assert!(open_companion_folder(&c, "hello").is_err());
+        // A file where the folder would be: nothing opens.
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("hello"), "x").unwrap();
+        assert!(open_companion_folder(&c, "hello").is_err());
+        assert!(open_companion_folder(&c, "../hello").is_err());
+        assert!(opened.lock().unwrap().is_empty());
+        fs::remove_file(root.join("hello")).unwrap();
+        fs::create_dir_all(root.join("hello")).unwrap();
+        open_companion_folder(&c, "hello").unwrap();
+        assert_eq!(*opened.lock().unwrap(), [root.join("hello")]);
+
+        c.companion_root = None;
+        assert!(open_companion_folder(&c, "hello").is_err());
     }
 
     fn check_updates(c: &Ctx) -> Result<Vec<UpdateInfo>, String> {
@@ -1864,7 +2325,7 @@ mod tests {
         let c = ctx(&w);
         let s = staged(&w, &c, "alpha", "1.0", Some(listed("x/a")));
         assert_eq!(packages::replaces_source(&c.state, &s), None, "new install");
-        let o = install_mod(&c, s).unwrap();
+        let o = install_plain(&c, s).unwrap();
         assert_eq!(load(&c).unwrap().sources.get("alpha"), Some(&listed("x/a")));
         assert_eq!(o.rows[0].installed_from, "Browse");
 
@@ -1883,7 +2344,7 @@ mod tests {
                  https://example.com/a/mod.json."
             )
         );
-        let o = install_mod(&c, s).unwrap();
+        let o = install_plain(&c, s).unwrap();
         assert_eq!(load(&c).unwrap().sources.get("alpha"), Some(&link));
         assert_eq!(o.rows[0].installed_from, "Web link");
 
@@ -1898,7 +2359,7 @@ mod tests {
             "This replaces Mod alpha from https://example.com/a/mod.json with one from a ZIP \
              file (alpha-1.2.zip)."
         );
-        let o = install_mod(&c, s).unwrap();
+        let o = install_plain(&c, s).unwrap();
         assert_eq!(
             load(&c).unwrap().sources.get("alpha"),
             Some(&ModSource::Zip {
@@ -2037,7 +2498,7 @@ mod tests {
         let mut c = ctx(&w);
         set_install_dir(&c, &dir_str(&w)).unwrap();
         detect_version(&w, &c, "1.1.8.2");
-        install_mod(&c, staged(&w, &c, "bad", "1.0", Some(listed("x/bad")))).unwrap();
+        install_plain(&c, staged(&w, &c, "bad", "1.0", Some(listed("x/bad")))).unwrap();
         accept_notice(&c).unwrap();
         set_enabled(&c, "bad", true).unwrap();
         let available = Arc::new(Mutex::new(String::from("1.1")));
@@ -2073,7 +2534,7 @@ mod tests {
         assert_eq!(check_updates(&c).unwrap(), vec![]);
 
         // Installing 1.1 leaves the mod off; the user can switch it on.
-        let o = install_mod(&c, staged(&w, &c, "bad", "1.1", Some(listed("x/bad")))).unwrap();
+        let o = install_plain(&c, staged(&w, &c, "bad", "1.1", Some(listed("x/bad")))).unwrap();
         let row = &o.rows[0];
         assert_eq!(row.status, "off");
         assert!(!row.enabled, "not switched back on by the update");
@@ -2088,8 +2549,8 @@ mod tests {
     fn an_update_must_carry_the_id_it_updates() {
         let w = world();
         let c = ctx(&w);
-        install_mod(&c, staged(&w, &c, "hello", "1.0", Some(listed("x/hello")))).unwrap();
-        install_mod(&c, staged(&w, &c, "other", "1.0", None)).unwrap();
+        install_plain(&c, staged(&w, &c, "hello", "1.0", Some(listed("x/hello")))).unwrap();
+        install_plain(&c, staged(&w, &c, "other", "1.0", None)).unwrap();
         let error = match packages::prepare_update(
             &c.state,
             packages::Source::Zip(mod_zip(&w, "other", "2.0")),
@@ -2322,7 +2783,7 @@ mod tests {
         let mut c = ctx(&w);
         set_install_dir(&c, &dir_str(&w)).unwrap();
         detect_version(&w, &c, "1.1.8.2");
-        install_mod(&c, staged(&w, &c, "hello", "1.0", Some(listed("x/hello")))).unwrap();
+        install_plain(&c, staged(&w, &c, "hello", "1.0", Some(listed("x/hello")))).unwrap();
         accept_notice(&c).unwrap();
         set_enabled(&c, "hello", true).unwrap();
         let settings = fs::read(w.state.join("settings.json")).unwrap();
@@ -2331,7 +2792,7 @@ mod tests {
 
         c.running = Box::new(|| true);
         let update = staged(&w, &c, "hello", "1.1", Some(listed("x/hello")));
-        let error = install_mod(&c, update).unwrap_err();
+        let error = install_plain(&c, update).unwrap_err();
         assert!(error.contains("Close Wonderdraft"), "{error}");
         assert_eq!(fs::read(&manifest).unwrap(), before);
         assert_eq!(fs::read(w.state.join("settings.json")).unwrap(), settings);
@@ -2344,7 +2805,7 @@ mod tests {
         let c = ctx(&w);
         set_install_dir(&c, &dir_str(&w)).unwrap();
         detect_version(&w, &c, "1.1.8.2");
-        install_mod(&c, staged(&w, &c, "hello", "1.0", Some(listed("x/hello")))).unwrap();
+        install_plain(&c, staged(&w, &c, "hello", "1.0", Some(listed("x/hello")))).unwrap();
         accept_notice(&c).unwrap();
         set_enabled(&c, "hello", true).unwrap();
         let data = c.state.data().join("hello");
@@ -2356,7 +2817,7 @@ mod tests {
             update_source(&c, "hello"),
             Ok(packages::Source::Listed(repo)) if repo == "x/hello"
         ));
-        let o = install_mod(&c, staged(&w, &c, "hello", "1.1", Some(listed("x/hello")))).unwrap();
+        let o = install_plain(&c, staged(&w, &c, "hello", "1.1", Some(listed("x/hello")))).unwrap();
         let row = &o.rows[0];
         assert_eq!(row.version.as_deref(), Some("1.1"));
         assert!(row.enabled);
@@ -2373,7 +2834,7 @@ mod tests {
         let zip = ModSource::Zip {
             file: "local-1.0.zip".into(),
         };
-        install_mod(&c, staged(&w, &c, "local", "1.0", Some(zip))).unwrap();
+        install_plain(&c, staged(&w, &c, "local", "1.0", Some(zip))).unwrap();
         let error = update_source(&c, "local").unwrap_err();
         assert!(error.contains("from a ZIP file"), "{error}");
         assert!(!update_candidates(&c)
@@ -2382,13 +2843,13 @@ mod tests {
             .iter()
             .any(|m| m.id == "local"));
         // One copied in by hand: the same.
-        install_mod(&c, staged(&w, &c, "byhand", "1.0", None)).unwrap();
+        install_plain(&c, staged(&w, &c, "byhand", "1.0", None)).unwrap();
         assert_eq!(
             update_source(&c, "byhand").unwrap_err(),
             error.replacen("local", "byhand", 1)
         );
         // A ZIP link has no sha256 or version to check: refused the same way.
-        install_mod(
+        install_plain(
             &c,
             staged(
                 &w,
@@ -2437,10 +2898,10 @@ mod tests {
         let w = world();
         let c = ctx(&w);
         set_install_dir(&c, &dir_str(&w)).unwrap();
-        let o = install_mod(&c, staged(&w, &c, "alpha", "1.0", Some(listed("x/a")))).unwrap();
+        let o = install_plain(&c, staged(&w, &c, "alpha", "1.0", Some(listed("x/a")))).unwrap();
         assert_eq!(o.rows[0].repo.as_deref(), Some("x/a"));
         assert_eq!(o.rows[0].repo_host.as_deref(), Some("GitHub"));
-        let o = install_mod(&c, staged(&w, &c, "beta", "1.0", None)).unwrap();
+        let o = install_plain(&c, staged(&w, &c, "beta", "1.0", None)).unwrap();
         let beta = o.rows.iter().find(|r| r.id == "beta").unwrap();
         assert_eq!(beta.repo, None);
         assert_eq!(beta.repo_host, None);

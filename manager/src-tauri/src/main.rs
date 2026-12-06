@@ -243,14 +243,34 @@ fn discard_mod(pending: PendingMod<'_>) -> Result<(), String> {
     Ok(())
 }
 
+/// Installs the staged mod; then, when the owner ticked its companion
+/// (`with_companion`, absent = no), downloads it without the context held
+/// and puts it in its folder. A companion problem never undoes the mod.
 #[tauri::command(async)]
-fn install_mod(ctx: Shared<'_>, pending: PendingMod<'_>) -> Answer {
+fn install_mod(
+    ctx: Shared<'_>,
+    pending: PendingMod<'_>,
+    with_companion: Option<bool>,
+) -> Result<commands::InstallAnswer, String> {
     let staged = pending
         .lock()
         .map_err(|e| e.to_string())?
         .take()
         .ok_or_else(|| "Choose a mod package first.".to_string())?;
-    with(ctx, |ctx| commands::install_mod(ctx, staged))
+    let installed = with(ctx.clone(), |c| {
+        commands::install_mod(c, staged, with_companion.unwrap_or(false))
+    })?;
+    let fetched = installed
+        .job
+        .clone()
+        .map(packages::fetch_companion_detached);
+    with(ctx, |c| Ok(commands::finish_install(c, installed, fetched)))
+}
+
+/// Opens a mod's companion folder in Explorer (a folder only, never a file).
+#[tauri::command(async)]
+fn open_companion_folder(ctx: Shared<'_>, id: String) -> Result<(), String> {
+    with(ctx, |c| commands::open_companion_folder(c, &id))
 }
 
 type DeveloperAnswer = Result<commands::DeveloperOverview, String>;
@@ -379,7 +399,8 @@ fn main() {
             accept_notice,
             open_repo,
             open_docs,
-            remove_mod
+            remove_mod,
+            open_companion_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running the mod manager");

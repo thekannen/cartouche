@@ -3,7 +3,7 @@ pub(crate) use cartouche_core::net::{
     copy_capped, http_client, https_url, response, TOTAL_DOWNLOAD_TIME,
 };
 use cartouche_core::{
-    listing::ModSource,
+    listing::{self as core_listing, Companion, ModSource, COMPANION_PLATFORM},
     manifest::Manifest,
     net::check_digest,
     package::{self, StagedMod},
@@ -45,6 +45,38 @@ pub struct Preview {
     /// Set when the id is already installed from a different source: the
     /// whole warning, "This replaces <name> from <old> with one from <new>."
     replaces_source: Option<String>,
+    /// The program the release offers alongside the mod (listed mods only).
+    companion: Option<CompanionOffer>,
+}
+
+/// Where a release's companion program stands for this owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OfferState {
+    /// Approved and not yet asked about: ask.
+    Offer,
+    /// Approved, and a different hash than the one installed or declined: ask.
+    Changed,
+    /// Not (yet) approved by the list: the mod installs alone.
+    Waiting,
+    /// The list blocks it (or its mod).
+    Blocked,
+    /// Built for another platform than `COMPANION_PLATFORM`.
+    OtherPlatform,
+    /// The owner declined this hash: shown unticked, not asked again.
+    Declined,
+    /// This hash is already installed: nothing to ask.
+    Current,
+}
+
+/// What the install dialog says about a release's companion program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CompanionOffer {
+    repo: String,
+    version: String,
+    /// Lowercase hex SHA-256 of the companion's ZIP.
+    sha256: String,
+    state: OfferState,
 }
 
 /// A staged package and where it came from (recorded on install).
@@ -52,6 +84,128 @@ pub struct Staged {
     pub package: StagedMod,
     /// `Zip` with the file name for a ZIP on disk.
     pub source: Option<ModSource>,
+    /// A listed release's companion and where it stood when staged.
+    pub companion: Option<(Companion, OfferState)>,
+}
+
+/// The companion a listed release offers, and where it stands: approved,
+/// blocked, installed or declined. Only `Source::Listed` gets one; a release
+/// whose companion is malformed or points outside its repo offers none.
+pub(crate) fn companion_offer(
+    state: &StateDir,
+    source: &Source,
+    release: &Release,
+) -> Option<(Companion, CompanionOffer)> {
+    let Source::Listed(repo) = source else {
+        return None;
+    };
+    let companion = release.companion.as_ref()?;
+    let hex = companion.sha256_hex().ok()?;
+    let offer_state = if companion.platform != COMPANION_PLATFORM {
+        OfferState::OtherPlatform
+    } else {
+        core_listing::check_companion(repo, companion).ok()?;
+        offer_state(state, repo, release, &hex)
+    };
+    let offer = CompanionOffer {
+        repo: repo.clone(),
+        version: release.manifest.version.clone(),
+        sha256: hex,
+        state: offer_state,
+    };
+    Some((companion.clone(), offer))
+}
+
+fn offer_state(state: &StateDir, repo: &str, release: &Release, hex: &str) -> OfferState {
+    let key = core_listing::hash_key(hex);
+    let cache = core_listing::load_cache(state);
+    let id = &release.manifest.id;
+    let listed = ModSource::Listed {
+        repo: repo.to_string(),
+    };
+    let blocked = cache
+        .as_ref()
+        .and_then(|c| c.blocklist.as_ref())
+        .is_some_and(|list| {
+            core_listing::companion_blocked(list, hex).is_some()
+                || core_listing::blocked_by(
+                    list,
+                    id,
+                    Some(&listed),
+                    &release.manifest.version,
+                    None,
+                )
+                .is_some()
+        });
+    if blocked {
+        return OfferState::Blocked;
+    }
+    let settings = Settings::load(state).unwrap_or_default();
+    let installed = settings
+        .companions
+        .get(id)
+        .map(|c| core_listing::hash_key(&c.sha256));
+    if installed.as_deref() == Some(key.as_str()) {
+        return OfferState::Current;
+    }
+    let approvals = cache.as_ref().and_then(|c| c.companions.as_ref());
+    if !core_listing::is_approved(approvals, repo, hex) {
+        return OfferState::Waiting;
+    }
+    let declined = settings
+        .companion_declined
+        .get(id)
+        .map(|h| core_listing::hash_key(h));
+    if declined.as_deref() == Some(key.as_str()) {
+        OfferState::Declined
+    } else if installed.is_some() || declined.is_some() {
+        OfferState::Changed
+    } else {
+        OfferState::Offer
+    }
+}
+
+/// The most a companion download may be.
+pub const MAX_COMPANION_BYTES: u64 = 256 * 1024 * 1024;
+
+/// A companion to download once its mod is installed.
+#[derive(Debug, Clone)]
+pub struct CompanionJob {
+    /// The mod's id, which names the companion's folder.
+    pub id: String,
+    /// The mod's version, recorded with the companion.
+    pub version: String,
+    pub url: Url,
+    /// Lowercase hex SHA-256 the download must match.
+    pub sha256: String,
+}
+
+/// A companion download, capped and checked against `sha256`, in a temporary
+/// file rewound for unpacking.
+pub(crate) fn stage_companion(
+    body: impl std::io::Read,
+    sha256: &str,
+    deadline: Instant,
+) -> Result<File, String> {
+    let mut file = tempfile::tempfile().map_err(text)?;
+    let (_, digest) = copy_capped(body, &mut file, deadline, MAX_COMPANION_BYTES)?;
+    check_digest(Some(sha256), &digest, "companion")?;
+    file.rewind().map_err(text)?;
+    Ok(file)
+}
+
+/// Downloads a companion on a plain thread of its own (as `prepare_detached`).
+pub fn fetch_companion_detached(job: CompanionJob) -> Result<File, String> {
+    std::thread::Builder::new()
+        .name("cartouche-companion".into())
+        .spawn(move || {
+            let deadline = Instant::now() + TOTAL_DOWNLOAD_TIME;
+            let body = response(&http_client()?, &job.url, deadline)?;
+            stage_companion(body, &job.sha256, deadline)
+        })
+        .map_err(text)?
+        .join()
+        .unwrap_or_else(|_| Err("Downloading the program failed unexpectedly.".into()))
 }
 
 impl Source {
@@ -264,6 +418,7 @@ pub fn prepare_update(
 
 pub fn prepare(state: &StateDir, source: Source) -> Result<(Staged, Preview), String> {
     let mut listed = false;
+    let mut offer = None;
     let recorded;
     let (staged, shown, download) = match &source {
         Source::Zip(path) => {
@@ -290,6 +445,7 @@ pub fn prepare(state: &StateDir, source: Source) -> Result<(Staged, Preview), St
             // The same-repo and same-id checks run on the parsed release,
             // before any download.
             let release = crate::listing::latest_manifest_by(repo, deadline)?;
+            offer = companion_offer(state, &source, &release);
             let target = listed_target(repo, &id, release)?;
             let (staged, download) = from_target(state, target, deadline)?;
             recorded = source.recorded(&manifest_url);
@@ -303,9 +459,14 @@ pub fn prepare(state: &StateDir, source: Source) -> Result<(Staged, Preview), St
             (staged, url.to_string(), download)
         }
     };
+    let (companion, offer) = match offer {
+        Some((companion, offer)) => (Some((companion, offer.state)), Some(offer)),
+        None => (None, None),
+    };
     let staged = Staged {
         package: staged,
         source: recorded,
+        companion,
     };
     let replaces_source = replaces_source(state, &staged);
     let shown_url = Url::parse(&shown).ok();
@@ -328,6 +489,7 @@ pub fn prepare(state: &StateDir, source: Source) -> Result<(Staged, Preview), St
         download_host,
         listed,
         replaces_source,
+        companion: offer,
     };
     Ok((staged, preview))
 }
@@ -629,6 +791,221 @@ mod tests {
         assert_eq!(target.url.as_str(), "https://cdn.example.net/hello.zip");
         assert_eq!(target.sha256, Some("ab".repeat(32)));
         assert_eq!(target.manifest.unwrap().id, "hello");
+    }
+
+    const COMPANION_REPO: &str = "x/hello";
+
+    /// A listed release of `hello` in `x/hello` whose companion has hash
+    /// `hex` and is built for `platform`.
+    fn companion_release(hex: &str, platform: &str) -> Release {
+        serde_json::from_str(&format!(
+            r#"{{"id":"hello","name":"Hello","version":"1.2","entry":"main.gd",
+            "supported_wonderdraft":["1.1.8.2"],
+            "download":"https://github.com/x/hello/releases/download/v1.2/hello.zip",
+            "sha256":"{}",
+            "companion":{{"download":"https://github.com/x/hello/releases/download/v1.2/tool.zip",
+                "sha256":"{hex}","platform":"{platform}"}}}}"#,
+            "ab".repeat(32)
+        ))
+        .unwrap()
+    }
+
+    /// Writes the list cache: `approved` hashes for `x/hello` (or no
+    /// companions file at all), and `blocked` companion hashes.
+    fn cache(state: &StateDir, approved: Option<&[&str]>, blocked: &[&str]) {
+        use cartouche_core::listing::{parse_blocklist, parse_companions, save_cache, ListCache};
+        let approvals = approved.map(|hashes| {
+            let entries: Vec<String> = hashes
+                .iter()
+                .map(|h| {
+                    format!(
+                        r#"{{"app":"wonderdraft","repo":"{COMPANION_REPO}","sha256":"sha256:{h}",
+                        "date":"2026-12-06","by":"virustotal"}}"#
+                    )
+                })
+                .collect();
+            parse_companions(
+                format!(r#"{{"format":1,"approved":[{}]}}"#, entries.join(",")).as_bytes(),
+            )
+            .unwrap()
+        });
+        let hashes: Vec<String> = blocked.iter().map(|h| format!("\"sha256:{h}\"")).collect();
+        let blocklist = parse_blocklist(
+            format!(
+                r#"{{"format":1,"blocked":[{{"app":"wonderdraft","id":"x","repo":"*",
+                "versions":"*","hashes":[{}],"reason":"Bad","date":"2026-12-20"}}]}}"#,
+                hashes.join(",")
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        save_cache(
+            state,
+            &ListCache {
+                fetched: 1,
+                list: None,
+                blocklist: Some(blocklist),
+                companions: approvals,
+            },
+        )
+        .unwrap();
+    }
+
+    fn offer_state(state: &StateDir, release: &Release) -> Option<OfferState> {
+        companion_offer(state, &Source::Listed(COMPANION_REPO.into()), release)
+            .map(|(_, offer)| offer.state)
+    }
+
+    fn companion_state() -> (tempfile::TempDir, StateDir) {
+        let temp = tempfile::tempdir().unwrap();
+        let state = StateDir::at(temp.path().join("state"));
+        std::fs::create_dir_all(state.root()).unwrap();
+        (temp, state)
+    }
+
+    #[test]
+    fn listed_release_with_approved_companion_offers_it() {
+        let (_temp, state) = companion_state();
+        let hex = "1".repeat(64);
+        cache(&state, Some(&[&hex]), &[]);
+        let release = companion_release(&hex.to_uppercase(), COMPANION_PLATFORM);
+        let (companion, offer) =
+            companion_offer(&state, &Source::Listed(COMPANION_REPO.into()), &release).unwrap();
+        assert_eq!(companion.sha256, hex.to_uppercase());
+        assert_eq!(
+            offer,
+            CompanionOffer {
+                repo: COMPANION_REPO.into(),
+                version: "1.2".into(),
+                sha256: hex.clone(),
+                state: OfferState::Offer,
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&offer).unwrap()["state"],
+            serde_json::json!("offer")
+        );
+        // No companion in the release: nothing to offer.
+        let mut plain = release.clone();
+        plain.companion = None;
+        assert_eq!(offer_state(&state, &plain), None);
+    }
+
+    #[test]
+    fn unapproved_companion_is_waiting() {
+        let (_temp, state) = companion_state();
+        cache(&state, Some(&[&"2".repeat(64)]), &[]);
+        let release = companion_release(&"1".repeat(64), COMPANION_PLATFORM);
+        assert_eq!(offer_state(&state, &release), Some(OfferState::Waiting));
+    }
+
+    #[test]
+    fn missing_companions_list_is_waiting() {
+        let (_temp, state) = companion_state();
+        let release = companion_release(&"1".repeat(64), COMPANION_PLATFORM);
+        assert_eq!(
+            offer_state(&state, &release),
+            Some(OfferState::Waiting),
+            "no cache"
+        );
+        cache(&state, None, &[]);
+        assert_eq!(
+            offer_state(&state, &release),
+            Some(OfferState::Waiting),
+            "no file"
+        );
+    }
+
+    #[test]
+    fn blocked_companion_is_blocked() {
+        let (_temp, state) = companion_state();
+        let hex = "1".repeat(64);
+        cache(&state, Some(&[&hex]), &[&hex]);
+        let release = companion_release(&hex, COMPANION_PLATFORM);
+        assert_eq!(offer_state(&state, &release), Some(OfferState::Blocked));
+        let other = companion_release(&hex, "linux-x64");
+        assert_eq!(
+            offer_state(&state, &other),
+            Some(OfferState::OtherPlatform),
+            "another platform is never offered"
+        );
+    }
+
+    fn settings_with(state: &StateDir, installed: Option<&str>, declined: Option<&str>) {
+        let mut settings = Settings::default();
+        if let Some(hex) = installed {
+            settings.companions.insert(
+                "hello".into(),
+                cartouche_core::settings::InstalledCompanion {
+                    version: "1.1".into(),
+                    sha256: format!("sha256:{hex}"),
+                },
+            );
+        }
+        if let Some(hex) = declined {
+            settings
+                .companion_declined
+                .insert("hello".into(), format!("sha256:{hex}"));
+        }
+        settings.save(state).unwrap();
+    }
+
+    #[test]
+    fn same_hash_is_current() {
+        let (_temp, state) = companion_state();
+        let hex = "1".repeat(64);
+        cache(&state, Some(&[&hex]), &[]);
+        settings_with(&state, Some(&hex), None);
+        let release = companion_release(&hex, COMPANION_PLATFORM);
+        assert_eq!(offer_state(&state, &release), Some(OfferState::Current));
+    }
+
+    #[test]
+    fn declined_hash_is_not_asked_again() {
+        let (_temp, state) = companion_state();
+        let hex = "1".repeat(64);
+        cache(&state, Some(&[&hex]), &[]);
+        settings_with(&state, None, Some(&hex));
+        let release = companion_release(&hex, COMPANION_PLATFORM);
+        assert_eq!(offer_state(&state, &release), Some(OfferState::Declined));
+    }
+
+    #[test]
+    fn new_hash_after_decline_is_changed() {
+        let (_temp, state) = companion_state();
+        let (old, new) = ("1".repeat(64), "2".repeat(64));
+        cache(&state, Some(&[&old, &new]), &[]);
+        let release = companion_release(&new, COMPANION_PLATFORM);
+        settings_with(&state, None, Some(&old));
+        assert_eq!(offer_state(&state, &release), Some(OfferState::Changed));
+        // A different hash than the one installed is asked again too.
+        settings_with(&state, Some(&old), None);
+        assert_eq!(offer_state(&state, &release), Some(OfferState::Changed));
+    }
+
+    #[test]
+    fn link_install_ignores_companion() {
+        let (_temp, state) = companion_state();
+        let hex = "1".repeat(64);
+        cache(&state, Some(&[&hex]), &[]);
+        let release = companion_release(&hex, COMPANION_PLATFORM);
+        let link =
+            Source::Url("https://github.com/x/hello/releases/latest/download/mod.json".into());
+        assert!(companion_offer(&state, &link, &release).is_none());
+        let zip = Source::Zip("hello.zip".into());
+        assert!(companion_offer(&state, &zip, &release).is_none());
+    }
+
+    #[test]
+    fn a_companion_download_must_match_its_hash() {
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        let bytes = b"companion bytes";
+        let mut file = stage_companion(&bytes[..], &sha256(bytes), deadline).unwrap();
+        let mut back = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut back).unwrap();
+        assert_eq!(back, bytes);
+        let error = stage_companion(&bytes[..], &"0".repeat(64), deadline).unwrap_err();
+        assert!(error.contains("companion"), "{error}");
     }
 
     #[test]
