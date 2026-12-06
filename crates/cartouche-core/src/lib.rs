@@ -1,6 +1,7 @@
 //! Core of Cartouche, an unofficial mod manager for Wonderdraft.
 
 pub mod app_update;
+pub mod companion;
 pub mod development;
 pub mod fingerprint;
 pub mod hash;

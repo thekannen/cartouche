@@ -131,7 +131,7 @@ fn existing_mod(path: &Path) -> Result<bool, PackageError> {
     }
 }
 
-fn extract<R: Read + Seek>(
+pub(crate) fn extract<R: Read + Seek>(
     mut archive: zip::ZipArchive<R>,
     root: &Path,
 ) -> Result<(), PackageError> {

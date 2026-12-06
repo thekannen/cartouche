@@ -38,6 +38,20 @@ pub struct Settings {
     /// The owner has accepted the third-party mods notice.
     #[serde(default)]
     pub notice_accepted: bool,
+    /// Mod id -> the companion program Cartouche has put in its folder.
+    #[serde(default)]
+    pub companions: BTreeMap<String, InstalledCompanion>,
+    /// Mod id -> the companion `hash_key` the owner declined.
+    #[serde(default)]
+    pub companion_declined: BTreeMap<String, String>,
+}
+
+/// A companion Cartouche downloaded and unpacked; Cartouche never runs it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledCompanion {
+    pub version: String,
+    /// `listing::hash_key` form: `sha256:<lowercase hex>`.
+    pub sha256: String,
 }
 
 impl Settings {
@@ -130,6 +144,18 @@ mod tests {
             exe: stamp("Wonderdraft.exe"),
             pck: stamp("Wonderdraft.pck"),
         }
+    }
+
+    #[test]
+    fn old_settings_load_without_companions() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateDir::at(dir.path().join("state"));
+        std::fs::create_dir_all(state.settings().parent().unwrap()).unwrap();
+        std::fs::write(state.settings(), br#"{"enabled":{"a":true}}"#).unwrap();
+        let loaded = Settings::load(&state).unwrap();
+        assert!(loaded.companions.is_empty());
+        assert!(loaded.companion_declined.is_empty());
+        assert_eq!(loaded.enabled.get("a"), Some(&true));
     }
 
     #[test]
