@@ -379,6 +379,55 @@ pub struct Release {
     pub manifest: Manifest,
     pub download: String,
     pub sha256: Option<String>,
+    #[serde(default)]
+    pub companion: Option<Companion>,
+}
+
+/// The one platform a companion program is built for.
+pub const COMPANION_PLATFORM: &str = "windows-x64";
+
+/// A program a release may offer alongside its mod: where its ZIP is, the
+/// ZIP's SHA-256, and the platform it runs on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Companion {
+    pub download: String,
+    pub sha256: String,
+    pub platform: String,
+}
+
+impl Companion {
+    /// The companion's `sha256`, lowercase, when it is 64 hex digits.
+    pub fn sha256_hex(&self) -> Result<String, String> {
+        Some(self.sha256.trim().to_ascii_lowercase())
+            .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| {
+                "The companion needs \"sha256\": the ZIP's SHA-256 as 64 hex digits.".to_string()
+            })
+    }
+}
+
+/// A companion's problem, if any: a well-formed hash, the known platform, and
+/// a download in `repo`'s GitHub releases. Pure: no network.
+pub fn check_companion(repo: &str, c: &Companion) -> Result<Url, String> {
+    c.sha256_hex()?;
+    if c.platform != COMPANION_PLATFORM {
+        return Err(format!(
+            "The companion is for {}, not {COMPANION_PLATFORM}.",
+            c.platform
+        ));
+    }
+    check_download(repo, &c.download)
+}
+
+/// A hash as `"sha256:<64 lowercase hex>"`, from bare hex (any case, any
+/// surrounding whitespace) or an already prefixed spelling.
+pub fn hash_key(hex: &str) -> String {
+    let hex = hex.trim();
+    let hex = match hex.get(..7) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("sha256:") => &hex[7..],
+        _ => hex,
+    };
+    format!("sha256:{}", hex.trim().to_ascii_lowercase())
 }
 
 impl Release {
@@ -521,6 +570,11 @@ pub fn check_release_manifest(
     }
     if let Err(e) = release.sha256_hex() {
         problems.push(e);
+    }
+    if let Some(companion) = &release.companion {
+        if let Err(e) = check_companion(repo, companion) {
+            problems.push(e);
+        }
     }
     (Some(release), problems)
 }
@@ -1049,5 +1103,100 @@ mod tests {
         let day = 24 * 60 * 60;
         assert!(!cache_is_stale(&cache, 1_000 + 6 * day));
         assert!(cache_is_stale(&cache, 1_000 + 8 * day));
+    }
+
+    const COMPANION_DOWNLOAD: &str =
+        "https://github.com/x/hello/releases/download/v1/hello-companion.zip";
+
+    fn companion(download: &str, sha256: &str, platform: &str) -> Companion {
+        Companion {
+            download: download.into(),
+            sha256: sha256.into(),
+            platform: platform.into(),
+        }
+    }
+
+    fn good_companion() -> Companion {
+        companion(COMPANION_DOWNLOAD, &"ab".repeat(32), COMPANION_PLATFORM)
+    }
+
+    /// A release mod.json for the good ZIP with `companion` set (or absent).
+    fn release_with_companion(companion: Option<serde_json::Value>) -> Vec<u8> {
+        let zip = good_zip();
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&release_json(&zip, DOWNLOAD)).unwrap();
+        if let Some(companion) = companion {
+            value["companion"] = companion;
+        }
+        serde_json::to_vec(&value).unwrap()
+    }
+
+    #[test]
+    fn release_without_companion_parses_as_none() {
+        let release: Release = serde_json::from_slice(&release_with_companion(None)).unwrap();
+        assert!(release.companion.is_none());
+    }
+
+    #[test]
+    fn release_with_companion_parses() {
+        let value = serde_json::to_value(good_companion()).unwrap();
+        let release: Release =
+            serde_json::from_slice(&release_with_companion(Some(value))).unwrap();
+        let c = release.companion.unwrap();
+        assert_eq!(c.download, COMPANION_DOWNLOAD);
+        assert_eq!(c.sha256, "ab".repeat(32));
+        assert_eq!(c.platform, "windows-x64");
+        assert_eq!(c.sha256_hex().unwrap(), "ab".repeat(32));
+    }
+
+    #[test]
+    fn companion_outside_repo_is_refused() {
+        let c = companion(
+            "https://github.com/x/other/releases/download/v1/c.zip",
+            &"ab".repeat(32),
+            COMPANION_PLATFORM,
+        );
+        let e = check_companion(REPO, &c).unwrap_err();
+        assert!(e.contains("outside"), "{e}");
+        assert!(check_companion(REPO, &good_companion()).is_ok());
+    }
+
+    #[test]
+    fn companion_bad_hash_is_refused() {
+        let c = companion(COMPANION_DOWNLOAD, &"a".repeat(63), COMPANION_PLATFORM);
+        assert!(c.sha256_hex().is_err());
+        assert!(check_companion(REPO, &c).is_err());
+    }
+
+    #[test]
+    fn companion_other_platform_is_refused() {
+        let c = companion(COMPANION_DOWNLOAD, &"ab".repeat(32), "linux-x64");
+        let e = check_companion(REPO, &c).unwrap_err();
+        assert!(e.contains("linux-x64"), "{e}");
+    }
+
+    #[test]
+    fn check_release_manifest_reports_companion_problems() {
+        let good = serde_json::to_value(good_companion()).unwrap();
+        let (_, problems) = check_release_manifest(&release_with_companion(Some(good)), REPO, None);
+        assert!(problems.is_empty(), "{problems:?}");
+
+        let mut bad = good_companion();
+        bad.sha256 = "abc".into();
+        let (release, problems) = check_release_manifest(
+            &release_with_companion(Some(serde_json::to_value(bad).unwrap())),
+            REPO,
+            None,
+        );
+        assert!(release.is_some());
+        assert_eq!(problems.len(), 1, "{problems:?}");
+    }
+
+    #[test]
+    fn hash_key_normalises() {
+        let want = format!("sha256:{}", "ab".repeat(32));
+        assert_eq!(hash_key(&format!(" {} ", "AB".repeat(32))), want);
+        assert_eq!(hash_key(&want), want);
+        assert_eq!(hash_key(&format!("SHA256:{}", "AB".repeat(32))), want);
     }
 }
