@@ -1051,3 +1051,7 @@ button.doc-link {
   gap: 8px;
   align-items: center;
 }
+
+#mod-companion .check[hidden] {
+  display: none;
+}

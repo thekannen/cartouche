@@ -71,3 +71,11 @@ test("the outcome the owner is told", () => {
     error: true,
   });
 });
+
+// `display: flex` on the label beats the browser's [hidden] default, so the
+// box showed in the states that have none. Pin the rule that hides it.
+import { readFileSync } from "node:fs";
+test("a hidden checkbox label stays hidden", () => {
+  const css = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+  assert.match(css, /#mod-companion \.check\[hidden\]\s*\{\s*display:\s*none;?\s*\}/);
+});
