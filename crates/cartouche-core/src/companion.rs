@@ -66,11 +66,30 @@ fn clean_stale(root: &Path, id: &str) {
         return;
     };
     let (new, old) = (format!("{id}.new-"), format!("{id}.old-"));
+    let mut olds = Vec::new();
+    let mut others = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with(&new) || name.starts_with(&old) {
-            let _ = fs::remove_dir_all(entry.path());
+        if name.starts_with(&old) {
+            let modified = entry.metadata().and_then(|m| m.modified()).ok();
+            olds.push((modified, entry.path()));
+        } else if name.starts_with(&new) {
+            others.push(entry.path());
         }
+    }
+    // A crash between "target -> old" and "new -> target" leaves the only
+    // copy as an `.old-*`: put the newest back before deleting anything.
+    olds.sort();
+    if fs::symlink_metadata(folder(root, id)).is_err() {
+        if let Some((_, newest)) = olds.last() {
+            if fs::rename(newest, folder(root, id)).is_ok() {
+                olds.pop();
+            }
+        }
+    }
+    others.extend(olds.into_iter().map(|(_, path)| path));
+    for path in others {
+        let _ = fs::remove_dir_all(path);
     }
 }
 
@@ -270,6 +289,24 @@ mod tests {
         fs::create_dir(temp.path().join("other.new-1")).unwrap();
         install(temp.path(), "hello", files(&[("a.txt", "1")])).unwrap();
         assert_eq!(names(temp.path()), vec!["hello", "other.new-1"]);
+    }
+
+    #[test]
+    fn crash_between_the_swap_renames_is_recovered_before_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        install(temp.path(), "hello", files(&[("a.txt", "1")])).unwrap();
+        // The crashed state: target renamed to .old-*, fresh never moved in.
+        fs::rename(
+            folder(temp.path(), "hello"),
+            temp.path().join("hello.old-9"),
+        )
+        .unwrap();
+        fs::create_dir(temp.path().join("hello.new-9")).unwrap();
+        let bad = Cursor::new(b"this is not a zip".to_vec());
+        assert!(install(temp.path(), "hello", bad).is_err());
+        let dir = folder(temp.path(), "hello");
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "1");
+        assert_eq!(names(temp.path()), vec!["hello"]);
     }
 
     #[test]
