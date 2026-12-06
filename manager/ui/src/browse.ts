@@ -4,6 +4,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { sortEntries, statsText, type SortMode } from "./browse-sort";
+// Compiled in: the built app serves `.md` as text/html, so a fetch would fail.
+import TERMS from "./TERMS.md?raw";
 
 export interface BrowseEntry {
   id: string;
@@ -72,23 +74,6 @@ function button(label: string, onClick: () => void, cls = ""): HTMLButtonElement
   return b;
 }
 
-const TERMS_FAILED = "The terms couldn't be loaded.";
-
-/** TERMS.md ships in `public/`, which Vite serves at the root. */
-async function loadTerms(): Promise<string | null> {
-  try {
-    const response = await fetch("/TERMS.md", { cache: "no-store" });
-    // A missing file may come back as the app's own index.html.
-    const type = response.headers.get("content-type") ?? "";
-    if (!response.ok || type.includes("text/html")) return null;
-    const text = (await response.text()).trim();
-    if (!text || text.slice(0, 15).toLowerCase().startsWith("<!doctype")) return null;
-    return text;
-  } catch {
-    return null;
-  }
-}
-
 /** Text with `**bold**` spans, as nodes (never HTML). */
 function inline(parent: HTMLElement, text: string): void {
   text.split("**").forEach((part, i) => {
@@ -139,19 +124,13 @@ function renderTerms(target: HTMLElement, markdown: string): void {
 }
 
 /** Binds the terms dialog; returns the function that shows it. */
-export function bindTerms(): () => Promise<void> {
+export function bindTerms(): () => void {
   const dialog = $<HTMLDialogElement>("terms-dialog");
   const text = $("terms-text");
-  let terms: string | null = null;
   $("terms-close").addEventListener("click", () => dialog.close());
-  return async () => {
+  renderTerms(text, TERMS);
+  return () => {
     if (!dialog.open) dialog.showModal();
-    if (terms === null) {
-      text.textContent = "Loading the terms…";
-      terms = await loadTerms();
-    }
-    if (terms === null) text.textContent = TERMS_FAILED;
-    else renderTerms(text, terms);
   };
 }
 

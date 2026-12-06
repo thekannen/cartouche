@@ -13,6 +13,9 @@ Knownframe, Cartouche, the version and the MIT copyright. `cartouche.exe`
 also declares that it runs with the rights it is started with, and that it
 is long-path aware.
 
+Terms (on the Browse page and in the first-use notice) shows the terms
+again. Before, it said "The terms couldn't be loaded."
+
 Update now in 1.0.1 installs 1.0.2.
 
 ## 1.0.1 - 2026-12-06
