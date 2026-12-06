@@ -77,6 +77,38 @@ offers **Update**. The update replaces the mod's files and keeps its data
 folder. To make an update available, publish a new release with both
 files.
 
+## A companion program
+
+A mod may come with one separate program, such as a helper that runs next
+to Wonderdraft. Add a `companion` object to the release `mod.json`:
+
+```json
+"companion": {
+  "download": "https://github.com/someone/my-mod/releases/download/1.0.0/my-mod-companion-1.0.0-windows-x64.zip",
+  "sha256": "<64 hex digits>",
+  "platform": "windows-x64"
+}
+```
+
+- It must be a ZIP in the same repository's release as the mod.
+- Cartouche offers it only to users who installed your mod from the
+  community list, and only once the list has approved its SHA-256. The list
+  adds a hash after VirusTotal has seen the file and no engine flags it. It
+  never uploads for you: **upload the file at virustotal.com before you
+  submit.** A file VirusTotal has never seen waits.
+- Cartouche asks the user first, checks the hash and unpacks the ZIP into a
+  folder of its own. It never starts the program, and your mod must not
+  start it either.
+- A new release with a different companion is asked about again.
+
+The list's [RULES.md](https://github.com/thekannen/cartouche-mods/blob/main/RULES.md)
+sets the rest: open source, no self-updating, and disclosure of anything
+the program sends.
+
+To check your release, run `cartouche check-listing owner/name --id my-mod`. It prints
+`companion: sha256:<hex> <url>`. See
+[mod.json](../reference/cartouche/mod-json.md) for the field.
+
 ## The community list
 
 Cartouche's manager has a **Browse** page that shows a community list of

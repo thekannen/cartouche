@@ -45,6 +45,21 @@ two more fields. See [Sharing your mod](../../getting-started/sharing.md).
 | `download` | String | yes, in a release manifest | The `https://` address of the release ZIP. |
 | `sha256` | String | yes, in a release manifest | The ZIP's SHA-256 as 64 hex digits. |
 
+A release manifest may also have one `companion` object. It describes a
+separate program that comes with the mod.
+
+| Field | Type | Required | Rule |
+| --- | --- | --- | --- |
+| `companion.download` | String | yes, inside `companion` | The `https://` address of a ZIP in the same repository's release as the mod. |
+| `companion.sha256` | String | yes, inside `companion` | The ZIP's SHA-256 as 64 hex digits. |
+| `companion.platform` | String | yes, inside `companion` | `windows-x64`. Cartouche skips a companion made for another platform and says so. |
+
+Cartouche offers a companion only for a mod installed from the community
+list, and only when the list has approved its hash. It never starts it. The
+list's [RULES.md](https://github.com/thekannen/cartouche-mods/blob/main/RULES.md)
+says what a companion must be, and you upload the file to VirusTotal before
+submitting. See [Sharing your mod](../../getting-started/sharing.md).
+
 ## Errors
 
 | Error | Cause |

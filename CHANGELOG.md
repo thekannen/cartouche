@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+A mod installed from the community list may come with a companion program: a
+separate program the mod's author publishes in the same release. Cartouche
+offers it only when the list has approved that exact file.
+
+- The install dialog asks "Also install the program" and says what it is.
+  Cartouche downloads it, checks its SHA-256 and unpacks it into
+  `%LOCALAPPDATA%\Cartouche\companions\<mod id>`. It never starts it.
+- The mod's row has a **Program folder** button.
+- If the program changes in a new release, Cartouche asks again. If you
+  decline, it remembers that until the program changes.
+- Removing the mod removes its program. So does blocking the mod, or the
+  program's hash in `blocked.json`; Cartouche tells you, because anything
+  set up to start the program will then fail.
+- `cartouche check-listing` checks a release's companion and prints
+  `companion: sha256:<hex> <url>`.
+- Cartouche now also reads the list's `companions.json` (see PRIVACY.md).
+- Windows only for now (`platform: "windows-x64"`).
+
 ## 1.0.2 - 2026-12-06
 
 The Documentation links on the About page and the Developer page's

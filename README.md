@@ -19,6 +19,10 @@ Megasploot or Tailwind Games, LLC.
 - **Keeps you safe through Wonderdraft updates.** A mod only runs on the
   Wonderdraft versions its author tested. After an update, mods wait
   until they're ready, instead of breaking your map.
+- **Offers a mod's helper program, never runs it.** Some listed mods come
+  with a separate program. Cartouche asks first, installs only a file the
+  list has approved, and keeps it in its own folder (**Program folder**
+  opens it). You start it yourself.
 - **Keeps mods up to date.** **Check for updates** finds newer releases
   of the mods you installed from GitHub.
 - **Updates itself on request.** When a newer Cartouche is out, **Update
@@ -92,7 +96,8 @@ classes, with undo.
 Mods are GDScript running inside Wonderdraft, with the same access to your
 computer as Wonderdraft itself. Cartouche checks a mod's package, but it
 can't review what a script does. Install mods from people you trust. Mod
-authors are responsible for their own mods. Cartouche itself sends nothing about
+authors are responsible for their own mods. A companion program is a separate program you choose to install; Cartouche
+never starts it. Cartouche itself sends nothing about
 you.
 [SECURITY.md](SECURITY.md) explains what it trusts and how to report a
 problem, [PRIVACY.md](PRIVACY.md) lists every network request it makes, and

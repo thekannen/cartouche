@@ -12,6 +12,11 @@ release from that release's acceptance tests.
   - **macOS:** not supported. The loader starts from a settings file that
     must sit beside Wonderdraft's program, which on macOS is inside the
     signed app bundle. Cartouche never changes Wonderdraft's own files.
+- **Companion programs are Windows only.** A companion is offered only for
+  mods installed from the community list, only when the list has approved
+  it, and only if it is made for `windows-x64`. A mod you install from a
+  ZIP or a pasted link gets no companion. **Program folder** is on
+  the installed mod's row; the list's rows in **Browse** don't have it.
 - **Not code-signed.** Windows SmartScreen may warn about an unknown
   publisher. Check the zip against `SHA256SUMS` on the release page.
 - **Updates on request.** The manager says when a newer Cartouche is out.
