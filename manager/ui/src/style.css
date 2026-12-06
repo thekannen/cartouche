@@ -1029,3 +1029,25 @@ button.doc-link {
 .step.waiting {
   opacity: 0.6;
 }
+
+#mod-companion {
+  padding: 8px 12px;
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius-6);
+  background: var(--warn-bg);
+}
+
+#mod-companion[hidden] {
+  display: none;
+}
+
+#mod-companion-lines p {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}
+
+#mod-companion .check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}

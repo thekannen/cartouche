@@ -131,6 +131,8 @@ pub struct Row {
     pub icon: Option<String>,
     /// Why its declared icon can't be shown; the mod runs without one.
     pub icon_problem: Option<String>,
+    /// A companion program of this mod is installed (`settings.companions`).
+    pub has_companion: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -881,6 +883,7 @@ fn row(r: &ModRow, settings: &Settings, last: Option<&LastRun>, mods_dir: &Path)
         docs: manifest.and_then(|m| m.docs.clone()),
         icon,
         icon_problem,
+        has_companion: settings.companions.contains_key(&r.id),
     }
 }
 
@@ -1522,12 +1525,18 @@ pub fn finish_install(
     fetched: Option<Result<std::fs::File, String>>,
 ) -> InstallAnswer {
     let Installed {
-        overview,
+        mut overview,
         mut companion,
         job,
     } = installed;
     if let (Some(job), Some(fetched)) = (job, fetched) {
-        companion = Some(place_companion(ctx, &job, fetched));
+        let placed = place_companion(ctx, &job, fetched);
+        // The overview was drawn before the program was recorded.
+        let recorded = load(ctx).is_ok_and(|s| s.companions.contains_key(&job.id));
+        if let Some(row) = overview.rows.iter_mut().find(|r| r.id == job.id) {
+            row.has_companion = recorded;
+        }
+        companion = Some(placed);
     }
     InstallAnswer {
         overview,
@@ -2286,6 +2295,17 @@ mod tests {
         let value = serde_json::to_value(&answer).unwrap();
         assert!(value["rows"].is_array());
         assert_eq!(value["companion"]["installed"], true);
+        // The row says so, so the window can offer the Program folder.
+        assert!(answer.overview.rows[0].has_companion);
+        assert_eq!(value["rows"][0]["has_companion"], true);
+    }
+
+    #[test]
+    fn a_row_without_a_companion_says_so() {
+        let w = world();
+        let c = ctx(&w);
+        let o = install_plain(&c, staged(&w, &c, "alpha", "1.0", None)).unwrap();
+        assert!(!o.rows[0].has_companion);
     }
 
     #[test]

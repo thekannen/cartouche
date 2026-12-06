@@ -12,6 +12,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { bindDeveloperView } from "./developer";
 import { bindBrowse, bindTerms, hostOf, type BrowseEntry } from "./browse";
+import { companionOutcome, companionSection, COMPANION_CHECKBOX, type CompanionOffer, type CompanionResult } from "./companion";
 import { setupStep, showSetup } from "./setup";
 import pkg from "../package.json";
 
@@ -50,6 +51,8 @@ interface Row {
   icon: string | null;
   /** Why its declared icon can't be shown (it runs without one). */
   icon_problem: string | null;
+  /** A companion program of this mod is installed. */
+  has_companion: boolean;
 }
 
 /** The mod's icon, or its first letter on a plain tile. */
@@ -208,6 +211,8 @@ interface PackagePreview {
   listed: boolean;
   /** The whole warning when it replaces a mod installed from another source. */
   replaces_source: string | null;
+  /** The program the release offers alongside the mod. */
+  companion: CompanionOffer | null;
 }
 
 let currentVersion: string | null = null;
@@ -216,6 +221,9 @@ const modPreview = $("mod-preview");
 const modConfirm = $<HTMLButtonElement>("mod-confirm");
 const modUrl = $<HTMLInputElement>("mod-url");
 const modWarning = $("mod-warning");
+const modCompanion = $("mod-companion");
+const modCompanionLines = $("mod-companion-lines");
+const modCompanionBox = $<HTMLInputElement>("mod-companion-box");
 
 function packageMessage(text: string, error = false): void {
   modPreview.hidden = !text;
@@ -240,6 +248,16 @@ function packageLines(title: string, lines: [string, string][]): void {
   );
 }
 
+/** The companion question, or nothing when the release has no program. */
+function drawCompanion(offer: CompanionOffer | null): void {
+  const section = companionSection(offer);
+  modCompanion.hidden = section.lines.length === 0 && !section.checkbox;
+  modCompanionLines.replaceChildren(...section.lines.map((text) => el("p", { textContent: text })));
+  modCompanionBox.parentElement!.hidden = !section.checkbox;
+  $("mod-companion-label").textContent = COMPANION_CHECKBOX;
+  modCompanionBox.checked = section.checkbox?.checked ?? false;
+}
+
 function warnMessage(lines: string[]): void {
   modWarning.hidden = lines.length === 0;
   modWarning.textContent = lines.join("\n");
@@ -251,6 +269,7 @@ async function stage(work: () => Promise<PackagePreview>, waiting: string, updat
   busy = true;
   modConfirm.disabled = true;
   warnMessage([]);
+  drawCompanion(null);
   packageMessage(waiting);
   try {
     const preview = await work();
@@ -273,6 +292,7 @@ async function stage(work: () => Promise<PackagePreview>, waiting: string, updat
     if (!preview.listed) warnings.push("Not on the list. Install it only if you trust its author.");
     if (preview.replaces_source) warnings.push(preview.replaces_source);
     warnMessage(warnings);
+    drawCompanion(preview.companion);
     modConfirm.textContent = update ? "Update" : preview.replacing ? "Replace installed version" : "Install";
     modConfirm.disabled = false;
   } catch (e) {
@@ -301,6 +321,7 @@ function openInstall(title: string, work?: () => Promise<PackagePreview>, update
   modConfirm.disabled = true;
   packageMessage("");
   warnMessage([]);
+  drawCompanion(null);
   modDialog.showModal();
   if (work) void stage(work, "Downloading and checking the package…", update);
 }
@@ -349,8 +370,17 @@ modDialog.addEventListener("close", async () => {
 });
 modConfirm.addEventListener("click", () => {
   if (busy) return;
-  void run("install_mod").then(async (o) => {
+  // Only a shown, ticked box asks for the program.
+  const withCompanion = !modCompanionBox.parentElement!.hidden && modCompanionBox.checked;
+  void run("install_mod", { withCompanion }).then(async (o) => {
     if (!o) return;
+    const outcome = companionOutcome((o as Overview & { companion?: CompanionResult | null }).companion);
+    if (outcome) {
+      say(
+        outcome.error ? outcome.text : `Changes apply the next time Wonderdraft starts. ${outcome.text}`,
+        outcome.error ? "error" : "notice",
+      );
+    }
     browse.draw();
     await checkUpdates();
   });
@@ -666,6 +696,12 @@ function drawDetails(o: Overview, row: Row | null): void {
     pane.append(
       el("span", { className: "chip status update", textContent: `${updateText(offer)}: ${offer.available}` }),
       button("Update", () => updateMod(row)),
+    );
+  }
+  if (row.has_companion) {
+    const id = row.id;
+    pane.append(
+      button("Program folder", () => void invoke("open_companion_folder", { id }).catch((e) => say(String(e), "error")), "quiet"),
     );
   }
   if (row.can_force && o.version) {
