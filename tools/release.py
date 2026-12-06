@@ -147,10 +147,67 @@ def zip_problems(zip_path: Path, version: str) -> list[str]:
     return problems
 
 
+DETAIL_NAMES = ("CompanyName", "ProductName", "FileVersion", "LegalCopyright", "OriginalFilename")
+PROGRAMS = ("cartouche.exe", "cartouche-manager.exe")
+
+
+def version_info(path: Path) -> dict[str, str] | None:
+    """The version resource's strings of a Windows program (empty when it
+    has none), or None off Windows, where they can't be read."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    ver = ctypes.WinDLL("version")
+    ver.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+    ver.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+    ver.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+    ver.GetFileVersionInfoW.restype = wintypes.BOOL
+    ver.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT)]
+    ver.VerQueryValueW.restype = wintypes.BOOL
+    size = ver.GetFileVersionInfoSizeW(str(path), None)
+    if not size:
+        return {}
+    data = ctypes.create_string_buffer(size)
+    if not ver.GetFileVersionInfoW(str(path), 0, size, data):
+        return {}
+    value, length = ctypes.c_void_p(), wintypes.UINT()
+    if not ver.VerQueryValueW(data, r"\VarFileInfo\Translation", ctypes.byref(value), ctypes.byref(length)) or length.value < 4:
+        return {}
+    lang, codepage = ctypes.cast(value, ctypes.POINTER(wintypes.WORD * 2)).contents
+    info = {}
+    for name in DETAIL_NAMES:
+        block = rf"\StringFileInfo\{lang:04x}{codepage:04x}\{name}"
+        if ver.VerQueryValueW(data, block, ctypes.byref(value), ctypes.byref(length)) and length.value:
+            info[name] = ctypes.wstring_at(value, length.value).rstrip("\x00")
+    return info
+
+
+def detail_problems(folder: Path, version: str, read=None) -> list[str]:
+    """Problems with each program's details (company, product, version,
+    copyright, file name), which Windows and security software show. Not checked where
+    they can't be read (off Windows)."""
+    read = read or version_info
+    want = {"CompanyName": "Knownframe", "ProductName": "Cartouche", "FileVersion": version}
+    problems = []
+    for program in PROGRAMS:
+        info = read(folder / program)
+        if info is None:
+            continue
+        for name, value in {**want, "OriginalFilename": program}.items():
+            if info.get(name, "") != value:
+                problems.append(f"{program}: {name} is {info.get(name, '')!r}, not {value!r}")
+        if not info.get("LegalCopyright", "").strip():
+            problems.append(f"{program}: LegalCopyright is empty")
+    return problems
+
+
 def smoke(zip_path: Path, version: str, run=run_program) -> list[str]:
     """Problems with the release zip, empty when it works: the right files,
-    `cartouche --version`, and an install and uninstall on a stand-in Godot
-    project with its own state folder (nothing of the user's is touched)."""
+    `cartouche --version`, each program's details, and an install and
+    uninstall on a stand-in Godot project with its own state folder (nothing
+    of the user's is touched)."""
     problems = zip_problems(zip_path, version)
     if problems:
         return problems
@@ -163,6 +220,7 @@ def smoke(zip_path: Path, version: str, run=run_program) -> list[str]:
         code, out = run([cli, "--version"])
         if code != 0 or out.strip() != f"cartouche {version}":
             return [f"cartouche --version said {out.strip()!r} (exit {code}), not 'cartouche {version}'"]
+        problems.extend(detail_problems(work / "unzipped" / top, version))
         game, state, exe = work / "game", work / "state", work / "Godot.exe"
         game.mkdir()
         (game / "project.godot").write_text("config_version=3\n", encoding="utf-8")
@@ -202,6 +260,8 @@ def main(argv: list[str] | None = None) -> int:
             print(notes_from((ROOT / CHANGELOG).read_text(encoding="utf-8"), check_versions(ROOT)))
         elif args.command == "smoke":
             problems = smoke(args.zip, check_versions(ROOT))
+            if sys.platform != "win32":
+                print("smoke: program details not checked (they need Windows to read)")
             for problem in problems:
                 print(f"smoke: {problem}")
             if problems:

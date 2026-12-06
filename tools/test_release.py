@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -112,6 +113,71 @@ class FakeCli:
         return 2, "unknown\n"
 
 
+def details(version: str, program: str) -> dict[str, str]:
+    return {
+        "OriginalFilename": program,
+        "CompanyName": "Knownframe",
+        "ProductName": "Cartouche",
+        "FileVersion": version,
+        "LegalCopyright": "Copyright (c) 2026 thekannen. MIT License.",
+    }
+
+
+class ProgramDetailsTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = pathlib.Path(tmp.name)
+
+    def test_missing_program_details_fail(self):
+        def read(path):
+            return {} if path.name == "cartouche.exe" else details("1.2.3", path.name)
+
+        problems = release.detail_problems(self.folder, "1.2.3", read)
+        self.assertTrue(any("cartouche.exe" in p and "CompanyName" in p for p in problems), problems)
+        self.assertFalse(any("cartouche-manager.exe" in p for p in problems), problems)
+
+    def test_program_details_pass(self):
+        self.assertEqual(release.detail_problems(self.folder, "1.2.3", lambda path: details("1.2.3", path.name)), [])
+
+    def test_wrong_file_version_fails(self):
+        problems = release.detail_problems(self.folder, "1.2.3", lambda path: details("1.2.2", path.name))
+        self.assertTrue(any("FileVersion" in p and "1.2.2" in p for p in problems), problems)
+        self.assertEqual(len(problems), 2, problems)
+
+    def test_a_wrong_original_filename_fails(self):
+        info = {**details("1.2.3", "cartouche.exe"), "OriginalFilename": ""}
+        problems = release.detail_problems(self.folder, "1.2.3", lambda path: info if path.name == "cartouche-manager.exe" else details("1.2.3", path.name))
+        self.assertEqual(problems, ["cartouche-manager.exe: OriginalFilename is '', not 'cartouche-manager.exe'"])
+
+    def test_an_empty_copyright_fails(self):
+        problems = release.detail_problems(
+            self.folder, "1.2.3", lambda path: {**details("1.2.3", path.name), "LegalCopyright": ""}
+        )
+        self.assertTrue(any("LegalCopyright" in p for p in problems), problems)
+
+    def test_details_unreadable_off_windows_are_skipped(self):
+        self.assertEqual(release.detail_problems(self.folder, "1.2.3", lambda path: None), [])
+
+    @unittest.skipUnless(sys.platform == "win32", "reads a Windows version resource")
+    def test_version_info_reads_a_real_exe(self):
+        info = release.version_info(pathlib.Path(sys.executable))
+        self.assertTrue(info.get("FileVersion"), info)
+
+    @unittest.skipUnless(sys.platform == "win32", "reads a Windows version resource")
+    def test_version_info_of_a_file_without_details_is_empty(self):
+        plain = self.folder / "plain.exe"
+        plain.write_bytes(b"x")
+        self.assertEqual(release.version_info(plain), {})
+
+    def test_smoke_reports_missing_details(self):
+        zip_path = self.folder / "cartouche-1.2.3-windows-x64.zip"
+        make_zip(zip_path, "Cartouche", release.ZIP_FILES)
+        with mock.patch.object(release, "version_info", lambda path: {}):
+            problems = release.smoke(zip_path, "1.2.3", FakeCli("1.2.3"))
+        self.assertTrue(any("cartouche-manager.exe" in p and "ProductName" in p for p in problems), problems)
+
+
 class SmokeTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -119,6 +185,10 @@ class SmokeTests(unittest.TestCase):
         self.dir = pathlib.Path(tmp.name)
         self.zip = self.dir / "cartouche-1.2.3-windows-x64.zip"
         make_zip(self.zip, "Cartouche", release.ZIP_FILES)
+        # The stand-in exes have no version resource: read good details instead.
+        patch = mock.patch.object(release, "version_info", lambda path: details("1.2.3", path.name))
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def test_a_good_zip_passes(self):
         cli = FakeCli("1.2.3")

@@ -1550,28 +1550,31 @@ pub fn open_mods_folder(ctx: &Ctx) -> Answer {
 
 /// The only addresses the window can open, by key. The webview has no
 /// shell/opener plugin; it names a key and Rust opens the URL.
-/// The `knownframe.com` documentation pages are placeholders: they do not exist yet.
 const LINKS: &[(&str, &str)] = &[
     ("repo", "https://github.com/thekannen/cartouche"),
     ("issue", "https://github.com/thekannen/cartouche/issues/new"),
     ("sponsor", "https://github.com/sponsors/thekannen"),
     (
         "docs-start",
-        "https://knownframe.com/cartouche/docs/getting-started",
+        "https://knownframe.com/cartouche/docs/getting-started/",
     ),
     (
         "docs-mods",
-        "https://knownframe.com/cartouche/docs/writing-mods",
+        "https://knownframe.com/cartouche/docs/writing-mods/",
     ),
     (
         "docs-troubleshooting",
-        "https://knownframe.com/cartouche/docs/troubleshooting",
+        "https://knownframe.com/cartouche/docs/troubleshooting/",
     ),
+    // The modder overview: the developer page is for people writing mods.
     (
         "docs-dev",
-        "https://knownframe.com/cartouche/docs/developers",
+        "https://knownframe.com/cartouche/docs/writing-mods/",
     ),
-    ("changelog", "https://knownframe.com/cartouche/changelog"),
+    (
+        "changelog",
+        "https://github.com/thekannen/cartouche/releases",
+    ),
 ];
 
 fn link_url(key: &str) -> Result<&'static str, String> {
@@ -3223,6 +3226,49 @@ mod tests {
         assert_eq!(
             *opened.lock().unwrap(),
             vec![w.state.join("loader.log"), w.state.join("mods")]
+        );
+    }
+
+    #[test]
+    fn links_cover_every_window_link() {
+        let html = include_str!("../../ui/index.html");
+        let keys: Vec<&str> = html
+            .split("data-link=\"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap())
+            .collect();
+        assert!(keys.len() >= 5, "found {keys:?}");
+        for key in keys {
+            assert!(link_url(key).is_ok(), "{key} is not in LINKS");
+        }
+        assert!(
+            !html.contains("class=\"soon\""),
+            "a link still says Coming soon"
+        );
+    }
+
+    #[test]
+    fn docs_links_are_live_pages() {
+        let docs = "https://knownframe.com/cartouche/docs/";
+        assert_eq!(
+            link_url("docs-start").unwrap(),
+            format!("{docs}getting-started/")
+        );
+        assert_eq!(
+            link_url("docs-mods").unwrap(),
+            format!("{docs}writing-mods/")
+        );
+        assert_eq!(
+            link_url("docs-troubleshooting").unwrap(),
+            format!("{docs}troubleshooting/")
+        );
+        assert_eq!(
+            link_url("docs-dev").unwrap(),
+            format!("{docs}writing-mods/")
+        );
+        assert_eq!(
+            link_url("changelog").unwrap(),
+            "https://github.com/thekannen/cartouche/releases"
         );
     }
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.2 - 2026-12-06
+
+The Documentation links on the About page and the Developer page's
+Developer documentation link now open their pages on knownframe.com, and the
+Changelog link opens the release notes on GitHub. None of them says "Coming
+soon" any more.
+
+Both programs now say who made them, what they are and their version, in
+the details Windows and security software show (Properties > Details):
+Knownframe, Cartouche, the version and the MIT copyright. `cartouche.exe`
+also declares that it runs with the rights it is started with, and that it
+is long-path aware.
+
+Update now in 1.0.1 installs 1.0.2.
+
 ## 1.0.1 - 2026-12-06
 
 Cartouche now unzips into a folder named `Cartouche` (for example

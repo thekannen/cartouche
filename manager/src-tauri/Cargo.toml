@@ -1,6 +1,6 @@
 [package]
 name = "cartouche-manager"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 publish = false
 license = "MIT"
@@ -9,6 +9,13 @@ description = "Window of Cartouche, an unofficial mod manager for Wonderdraft"
 [[bin]]
 name = "cartouche-manager"
 path = "src/main.rs"
+
+# Extra fields of the Windows version resource that tauri-build does not set;
+# it sets the company, product, description, version and copyright from
+# tauri.conf.json.
+[package.metadata.tauri-winres]
+OriginalFilename = "cartouche-manager.exe"
+InternalName = "cartouche-manager.exe"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

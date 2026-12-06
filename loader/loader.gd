@@ -14,7 +14,7 @@ extends Node
 # _cartouche_init or _ready ends only that mod function. That _finish still
 # runs after a call the engine aborts is untested (no abort seen in 3.0.6).
 
-const LOADER_VERSION = "1.0.1"
+const LOADER_VERSION = "1.0.2"
 const PLAN_FORMAT = 1
 const STATE_DIR_ENV = "CARTOUCHE_STATE_DIR"
 const DEV_STATE_ENV = "CARTOUCHE_DEV_STATE_DIR"

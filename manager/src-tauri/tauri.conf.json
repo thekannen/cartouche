@@ -1,7 +1,7 @@
 {
   "$schema": "../ui/node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Cartouche",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "identifier": "com.knownframe.cartouche",
   "build": {
     "beforeDevCommand": {
@@ -35,6 +35,8 @@
   },
   "bundle": {
     "active": false,
+    "publisher": "Knownframe",
+    "copyright": "Copyright (c) 2026 thekannen. MIT License.",
     "icon": ["icons/icon.ico", "icons/icon.png"]
   },
   "plugins": {}
