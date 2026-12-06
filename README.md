@@ -1,8 +1,7 @@
 # Cartouche
 
-**Mods for Wonderdraft, without the fiddling.** Cartouche is a free mod
-manager for Wonderdraft. Find mods, install them, switch them on and off,
-and keep them up to date, all from one window.
+Cartouche is a free mod manager for Wonderdraft. Find mods, install them,
+switch them on and off, and keep them up to date, all from one window.
 
 Cartouche is unofficial and free. It is not made, sponsored or endorsed by
 Megasploot or Tailwind Games, LLC.
