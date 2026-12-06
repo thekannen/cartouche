@@ -162,6 +162,7 @@ mod tests {
             fetched: now_secs(),
             list: Some(listing::parse_list(LIST.as_bytes()).unwrap()),
             blocklist: None,
+            companions: None,
         };
         listing::save_cache(&state, &cache).unwrap();
         assert_eq!(listed_id(&state, "x/a").as_deref(), Some("a"));

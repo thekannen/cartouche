@@ -91,6 +91,89 @@ pub struct Blocklist {
     pub blocked: Vec<BlockEntry>,
 }
 
+/// One companion build the community list approves: a repo and the exact
+/// hash of the file Cartouche downloads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub app: String,
+    pub repo: String,
+    pub sha256: String,
+    pub date: String,
+    /// `"virustotal"` or `"maintainer"`.
+    pub by: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// The list's `companions.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Companions {
+    pub format: u32,
+    pub approved: Vec<Approval>,
+}
+
+fn is_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+}
+
+fn check_approval(a: &Approval) -> Result<(), String> {
+    let hex = a.sha256.strip_prefix("sha256:").unwrap_or("");
+    if hex.len() != 64 || !hex.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(format!(
+            "{}: sha256 must be \"sha256:\" and 64 lowercase hex digits.",
+            a.repo
+        ));
+    }
+    match a.by.as_str() {
+        "virustotal" => {}
+        "maintainer" if !a.note.trim().is_empty() => {}
+        "maintainer" => return Err(format!("{}: a maintainer approval needs a note.", a.repo)),
+        other => return Err(format!("{}: \"{other}\" is not a valid approver.", a.repo)),
+    }
+    if !is_date(&a.date) {
+        return Err(format!("{}: date must be YYYY-MM-DD.", a.repo));
+    }
+    Ok(())
+}
+
+/// Any invalid entry makes the whole file an error, so it approves nothing.
+pub fn parse_companions(bytes: &[u8]) -> Result<Companions, ListError> {
+    check_format(bytes)?;
+    let list: Companions = serde_json::from_slice(bytes)?;
+    for entry in &list.approved {
+        check_approval(entry).map_err(|m| ListError::Invalid(serde::de::Error::custom(m)))?;
+    }
+    Ok(list)
+}
+
+/// Whether the list approves this repo's companion with this exact hash
+/// (any spelling of it). With no list read, nothing is approved.
+pub fn is_approved(list: Option<&Companions>, repo: &str, sha256_hex: &str) -> bool {
+    let key = hash_key(sha256_hex);
+    list.is_some_and(|l| {
+        l.approved.iter().any(|a| {
+            a.app == APP && a.repo.eq_ignore_ascii_case(repo.trim()) && hash_key(&a.sha256) == key
+        })
+    })
+}
+
+/// The blocklist entry that names this companion's hash, for this app.
+pub fn companion_blocked<'a>(list: &'a Blocklist, sha256_hex: &str) -> Option<&'a BlockEntry> {
+    let key = hash_key(sha256_hex);
+    list.blocked
+        .iter()
+        .filter(|e| e.app == APP)
+        .find(|e| e.hashes.iter().any(|h| hash_key(h) == key))
+}
+
 fn check_format(bytes: &[u8]) -> Result<(), ListError> {
     let value: serde_json::Value = serde_json::from_slice(bytes)?;
     match value.get("format").and_then(|f| f.as_u64()) {
@@ -278,6 +361,10 @@ pub struct ListCache {
     pub fetched: u64,
     pub list: Option<ModList>,
     pub blocklist: Option<Blocklist>,
+    /// The approved companions; `None` when `companions.json` could not be
+    /// read, so nothing is approved.
+    #[serde(default)]
+    pub companions: Option<Companions>,
 }
 
 pub fn load_cache(state: &StateDir) -> Option<ListCache> {
@@ -1097,6 +1184,7 @@ mod tests {
             fetched: 1_000,
             list: Some(parse_list(LIST.as_bytes()).unwrap()),
             blocklist: Some(parse_blocklist(BLOCKED.as_bytes()).unwrap()),
+            companions: None,
         };
         save_cache(&state, &cache).unwrap();
         assert_eq!(load_cache(&state), Some(cache.clone()));
@@ -1198,5 +1286,144 @@ mod tests {
         assert_eq!(hash_key(&format!(" {} ", "AB".repeat(32))), want);
         assert_eq!(hash_key(&want), want);
         assert_eq!(hash_key(&format!("SHA256:{}", "AB".repeat(32))), want);
+    }
+
+    fn companions_json(entries: &str) -> String {
+        format!(r#"{{"format":1,"approved":[{entries}]}}"#)
+    }
+
+    fn vt_entry(sha: &str) -> String {
+        format!(
+            r#"{{"app":"wonderdraft","repo":"x/Hello","sha256":"sha256:{sha}",
+            "date":"2026-12-06","by":"virustotal"}}"#
+        )
+    }
+
+    #[test]
+    fn parse_companions_accepts_both_kinds() {
+        let a = "ab".repeat(32);
+        let b = "cd".repeat(32);
+        let maintainer = format!(
+            r#"{{"app":"wonderdraft","repo":"x/y","sha256":"sha256:{b}",
+            "date":"2026-12-07","by":"maintainer","note":"Reviewed by hand."}}"#
+        );
+        let list =
+            parse_companions(companions_json(&format!("{},{maintainer}", vt_entry(&a))).as_bytes())
+                .unwrap();
+        assert_eq!(list.approved.len(), 2);
+        assert_eq!(list.approved[0].by, "virustotal");
+        assert_eq!(list.approved[0].note, "");
+        assert_eq!(list.approved[1].note, "Reviewed by hand.");
+    }
+
+    #[test]
+    fn maintainer_approval_needs_a_note() {
+        let b = "cd".repeat(32);
+        for note in ["", r#","note":"""#, r#","note":"  ""#] {
+            let entry = format!(
+                r#"{{"app":"wonderdraft","repo":"x/y","sha256":"sha256:{b}",
+                "date":"2026-12-07","by":"maintainer"{note}}}"#
+            );
+            assert!(
+                parse_companions(companions_json(&entry).as_bytes()).is_err(),
+                "{note}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_companions_refuses_invalid_entries() {
+        let a = "ab".repeat(32);
+        let ok = vt_entry(&a);
+        assert!(parse_companions(companions_json(&ok).as_bytes()).is_ok());
+        let bad = [
+            ok.replace("sha256:", ""),
+            ok.replace(&a, &"AB".repeat(32)),
+            ok.replace(&a, "abcd"),
+            ok.replace("virustotal", "someone"),
+            ok.replace("2026-12-06", "6 Dec 2026"),
+            ok.replace(r#""app":"wonderdraft","#, ""),
+        ];
+        for entry in bad {
+            assert!(
+                parse_companions(companions_json(&entry).as_bytes()).is_err(),
+                "{entry}"
+            );
+        }
+        assert!(matches!(
+            parse_companions(br#"{"format":2,"approved":[]}"#),
+            Err(ListError::Format)
+        ));
+        assert!(parse_companions(b"{ nope").is_err());
+    }
+
+    #[test]
+    fn is_approved_matches_any_hash_spelling() {
+        let a = "ab".repeat(32);
+        let list = parse_companions(companions_json(&vt_entry(&a)).as_bytes()).unwrap();
+        assert!(is_approved(Some(&list), "x/hello", &a));
+        assert!(is_approved(Some(&list), "x/hello", &a.to_uppercase()));
+        assert!(is_approved(Some(&list), "x/hello", &format!("sha256:{a}")));
+        assert!(is_approved(
+            Some(&list),
+            "x/hello",
+            &format!(" SHA256:{} ", a.to_uppercase())
+        ));
+        assert!(!is_approved(Some(&list), "x/hello", &"cd".repeat(32)));
+    }
+
+    #[test]
+    fn is_approved_needs_the_same_repo() {
+        let a = "ab".repeat(32);
+        let list = parse_companions(companions_json(&vt_entry(&a)).as_bytes()).unwrap();
+        assert!(is_approved(Some(&list), "X/HELLO", &a));
+        assert!(!is_approved(Some(&list), "x/other", &a));
+    }
+
+    #[test]
+    fn is_approved_needs_this_app() {
+        let a = "ab".repeat(32);
+        let entry = vt_entry(&a).replace("wonderdraft", "dungeondraft");
+        let list = parse_companions(companions_json(&entry).as_bytes()).unwrap();
+        assert!(!is_approved(Some(&list), "x/hello", &a));
+    }
+
+    #[test]
+    fn is_approved_without_a_list_is_false() {
+        assert!(!is_approved(None, "x/hello", &"ab".repeat(32)));
+    }
+
+    #[test]
+    fn companion_blocked_by_hash() {
+        let a = "ab".repeat(32);
+        let text = format!(
+            r#"{{"format":1,"blocked":[
+            {{"app":"wonderdraft","id":"hello","repo":"x/hello","versions":"*",
+              "hashes":["sha256:{a}"],"reason":"r","date":"2026-12-06"}},
+            {{"app":"dungeondraft","id":"o","repo":"*","versions":"*",
+              "hashes":["sha256:{c}"],"reason":"r","date":"2026-12-06"}}]}}"#,
+            c = "cd".repeat(32)
+        );
+        let list = parse_blocklist(text.as_bytes()).unwrap();
+        assert_eq!(
+            companion_blocked(&list, &a.to_uppercase()).unwrap().id,
+            "hello"
+        );
+        assert!(companion_blocked(&list, &"ef".repeat(32)).is_none());
+        assert!(companion_blocked(&list, &"cd".repeat(32)).is_none());
+    }
+
+    #[test]
+    fn an_old_cache_without_companions_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateDir::at(dir.path().join("state"));
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        std::fs::write(
+            state.list_cache(),
+            r#"{"fetched":5,"list":null,"blocklist":null}"#,
+        )
+        .unwrap();
+        let cache = load_cache(&state).unwrap();
+        assert_eq!(cache.companions, None);
     }
 }

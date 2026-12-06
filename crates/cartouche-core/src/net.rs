@@ -3,7 +3,7 @@
 //! `net` feature; URL rules, capped copies, digests and reading the list from
 //! a folder work without it, so core's tests need no network.
 
-use crate::listing::{self, Blocklist, ListCache, ListError, ModList, Stats};
+use crate::listing::{self, Blocklist, Companions, ListCache, ListError, ModList, Stats};
 use crate::state::StateDir;
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
@@ -18,6 +18,10 @@ pub const TOTAL_DOWNLOAD_TIME: Duration = Duration::from_secs(120);
 const DEFAULT_BASE: &str = "https://raw.githubusercontent.com/thekannen/cartouche-mods/main/";
 const LIST_FILE: &str = "mods.json";
 const BLOCKED_FILE: &str = "blocked.json";
+/// The approved companions live on their own branch of the list repository.
+pub const COMPANIONS_BASE: &str =
+    "https://raw.githubusercontent.com/thekannen/cartouche-mods/companions/";
+const COMPANIONS_FILE: &str = "companions.json";
 const MAX_LIST_BYTES: u64 = 1024 * 1024;
 /// Stars and downloads live on their own branch, written daily by a
 /// workflow; the list on main is never rewritten for them.
@@ -238,6 +242,24 @@ pub fn stats_base(list: &ListBase) -> ListBase {
     }
 }
 
+/// Where `companions.json` is read: `CARTOUCHE_COMPANIONS_URL` (an `https://`
+/// URL or an absolute folder) if set, else the companions branch for the
+/// built-in list, else beside the list `CARTOUCHE_LIST_URL` names.
+pub fn companions_base(list: &ListBase) -> ListBase {
+    let over = std::env::var("CARTOUCHE_COMPANIONS_URL").ok();
+    companions_base_from(list, over.as_deref())
+}
+
+fn companions_base_from(list: &ListBase, over: Option<&str>) -> ListBase {
+    if over.is_some_and(|v| !v.trim().is_empty()) {
+        parse_base_or(over, COMPANIONS_BASE)
+    } else if *list == parse_base(None) {
+        ListBase::Https(Url::parse(COMPANIONS_BASE).expect("built-in address"))
+    } else {
+        list.clone()
+    }
+}
+
 fn parse_base(value: Option<&str>) -> ListBase {
     parse_base_or(value, DEFAULT_BASE)
 }
@@ -402,6 +424,12 @@ fn read_blocklist(base: &ListBase, deadline: Instant) -> Result<Blocklist, Strin
     listing::parse_blocklist(&bytes).map_err(text)
 }
 
+/// The approved companions, or the reason they could not be read.
+fn read_companions(base: &ListBase, deadline: Instant) -> Result<Companions, String> {
+    let bytes = fetch_bytes(&companions_base(base), COMPANIONS_FILE, deadline)?;
+    listing::parse_companions(&bytes).map_err(text)
+}
+
 /// When exactly one of the two files read: saves that half into the cache
 /// and keeps the other half from the old cache, so a broken mods.json can't
 /// stop new blocks reaching users. The cache's `fetched` is the blocklist's
@@ -412,6 +440,7 @@ fn save_partial(
     old: Option<&ListCache>,
     list: &Result<ModList, String>,
     blocklist: &Result<Blocklist, String>,
+    companions: &Option<Companions>,
     format: &str,
 ) -> Option<Refresh> {
     let (cache, file, error, kept) = match (list, blocklist) {
@@ -420,6 +449,7 @@ fn save_partial(
                 fetched: old.map_or_else(now_secs, |c| c.fetched),
                 list: Some(list.clone()),
                 blocklist: old.and_then(|c| c.blocklist.clone()),
+                companions: companions.clone(),
             },
             BLOCKED_FILE,
             error,
@@ -430,6 +460,7 @@ fn save_partial(
                 fetched: now_secs(),
                 list: old.and_then(|c| c.list.clone()),
                 blocklist: Some(blocklist.clone()),
+                companions: companions.clone(),
             },
             LIST_FILE,
             error,
@@ -492,21 +523,29 @@ fn refresh_list(state: &StateDir, base: &ListBase) -> Refresh {
         std::thread::Builder::new()
             .name("cartouche-list".into())
             .spawn_scoped(scope, || {
-                (read_list(base, deadline), read_blocklist(base, deadline))
+                (
+                    read_list(base, deadline),
+                    read_blocklist(base, deadline),
+                    read_companions(base, deadline),
+                )
             })
             .ok()
             .and_then(|handle| handle.join().ok())
     });
-    let (list, blocklist) = fetched.unwrap_or_else(|| {
+    let (list, blocklist, companions) = fetched.unwrap_or_else(|| {
         let failed = "The list could not be read.".to_string();
-        (Err(failed.clone()), Err(failed))
+        (Err(failed.clone()), Err(failed.clone()), Err(failed))
     });
+    // Fail closed: unread or malformed approvals approve nothing, and never
+    // change the list's own outcome.
+    let companions = companions.ok();
     let cache = listing::load_cache(state);
     if let (Ok(list), Ok(blocklist)) = (&list, &blocklist) {
         let fresh = ListCache {
             fetched: now_secs(),
             list: Some(list.clone()),
             blocklist: Some(blocklist.clone()),
+            companions,
         };
         let notice = listing::save_cache(state, &fresh)
             .err()
@@ -519,7 +558,14 @@ fn refresh_list(state: &StateDir, base: &ListBase) -> Refresh {
         };
     }
     let format = ListError::Format.to_string();
-    if let Some(partial) = save_partial(state, cache.as_ref(), &list, &blocklist, &format) {
+    if let Some(partial) = save_partial(
+        state,
+        cache.as_ref(),
+        &list,
+        &blocklist,
+        &companions,
+        &format,
+    ) {
         return partial;
     }
     let format_error = [list.as_ref().err(), blocklist.as_ref().err()]
@@ -744,6 +790,7 @@ mod tests {
             fetched: 1_000_000,
             list: Some(listing::parse_list(LIST.as_bytes()).unwrap()),
             blocklist: Some(listing::parse_blocklist(BLOCKED.as_bytes()).unwrap()),
+            companions: None,
         };
         listing::save_cache(&state, &cached).unwrap();
         let missing = tempfile::tempdir().unwrap();
@@ -768,6 +815,7 @@ mod tests {
             fetched: 1_000_000,
             list: Some(listing::parse_list(OLD_LIST.as_bytes()).unwrap()),
             blocklist: Some(listing::parse_blocklist(OLD_BLOCKED.as_bytes()).unwrap()),
+            companions: None,
         };
         listing::save_cache(state, &cached).unwrap();
         cached
@@ -845,6 +893,7 @@ mod tests {
             fetched: now_secs() - 8 * 24 * 60 * 60,
             list: Some(listing::parse_list(LIST.as_bytes()).unwrap()),
             blocklist: None,
+            companions: None,
         };
         listing::save_cache(&state, &cache).unwrap();
         let notice = refresh(&state, &base).notice.unwrap();
@@ -883,5 +932,55 @@ mod tests {
             parse_base(Some(abs.to_str().unwrap())),
             ListBase::Folder(abs)
         );
+    }
+
+    const COMPANIONS: &str = r#"{"format":1,"approved":[{"app":"wonderdraft","repo":"x/hello",
+        "sha256":"sha256:abababababababababababababababababababababababababababababababab",
+        "date":"2026-12-06","by":"virustotal"}]}"#;
+
+    #[test]
+    fn refresh_reads_companions() {
+        let (keep, base) = folder(LIST, BLOCKED);
+        std::fs::write(keep.path().join("companions.json"), COMPANIONS).unwrap();
+        let (_s, state) = fresh_state();
+        let got = refresh(&state, &base);
+        assert!(got.fresh);
+        let cache = listing::load_cache(&state).unwrap();
+        let companions = cache.companions.unwrap();
+        assert_eq!(companions.approved[0].repo, "x/hello");
+    }
+
+    #[test]
+    fn malformed_companions_is_none_and_list_still_refreshes() {
+        let (keep, base) = folder(LIST, BLOCKED);
+        std::fs::write(keep.path().join("companions.json"), "{ not json").unwrap();
+        let (_s, state) = fresh_state();
+        let got = refresh(&state, &base);
+        assert!(got.fresh);
+        assert_eq!(got.notice, None);
+        let cache = listing::load_cache(&state).unwrap();
+        assert!(cache.list.is_some());
+        assert!(cache.blocklist.is_some());
+        assert_eq!(cache.companions, None);
+    }
+
+    #[test]
+    fn missing_companions_is_none() {
+        let (_keep, base) = folder(LIST, BLOCKED);
+        let (_s, state) = fresh_state();
+        let got = refresh(&state, &base);
+        assert!(got.fresh);
+        assert_eq!(listing::load_cache(&state).unwrap().companions, None);
+    }
+
+    #[test]
+    fn a_read_failure_drops_cached_approvals_but_not_the_list() {
+        let (_keep, base) = folder(LIST, BLOCKED);
+        let (_s, state) = fresh_state();
+        let mut cached = old_cache(&state);
+        cached.companions = Some(listing::parse_companions(COMPANIONS.as_bytes()).unwrap());
+        listing::save_cache(&state, &cached).unwrap();
+        refresh(&state, &base);
+        assert_eq!(listing::load_cache(&state).unwrap().companions, None);
     }
 }

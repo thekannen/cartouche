@@ -2124,6 +2124,7 @@ mod tests {
                         )
                         .unwrap(),
                     ),
+                    companions: None,
                 },
             )
             .unwrap();

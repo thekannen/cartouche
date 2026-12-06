@@ -534,6 +534,7 @@ mod tests {
                     date: "2026-12-20".into(),
                 }],
             }),
+            companions: None,
         };
         save_cache(state, &cache).unwrap();
     }
@@ -685,6 +686,7 @@ mod tests {
                 fetched: 1,
                 list: None,
                 blocklist: None,
+                companions: None,
             },
         )
         .unwrap();
