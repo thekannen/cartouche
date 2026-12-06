@@ -71,6 +71,11 @@ fn open_log(ctx: Shared<'_>) -> Answer {
 }
 
 #[tauri::command(async)]
+fn start_wonderdraft(ctx: Shared<'_>) -> Answer {
+    with(ctx, commands::start_wonderdraft)
+}
+
+#[tauri::command(async)]
 fn open_mods_folder(ctx: Shared<'_>) -> Answer {
     with(ctx, commands::open_mods_folder)
 }
@@ -135,6 +140,63 @@ fn check_app_update(ctx: Shared<'_>) -> Result<commands::AppUpdate, String> {
     let base = with(ctx, |c| Ok(c.update_base.clone()))?;
     commands::app_update(&base)
 }
+
+/// Update now, first step: downloads and checks the release (network,
+/// without the context held). Returns its version.
+#[tauri::command(async)]
+fn download_app_update(ctx: Shared<'_>, version: String) -> Result<String, String> {
+    let (base, dest) = with(ctx.clone(), commands::begin_app_update)?;
+    let got = commands::download_detached(base, version, dest);
+    with(ctx, |c| commands::finish_app_update(c, got))
+}
+
+/// Update now, second step: applies the download (UAC when the folder needs
+/// it), starts the new manager, which waits for this one, and exits.
+#[tauri::command(async)]
+fn apply_app_update(app: tauri::AppHandle, ctx: Shared<'_>) -> Result<(), String> {
+    let manager = with(ctx, commands::apply_app_update)?;
+    restart(&manager).map_err(commands::restart_failed)?;
+    app.exit(0);
+    Ok(())
+}
+
+/// Starts `manager --wait-for <this process>`, with no console window.
+fn restart(manager: &std::path::Path) -> std::io::Result<()> {
+    let mut command = std::process::Command::new(manager);
+    command.args(["--wait-for", &std::process::id().to_string()]);
+    if let Some(dir) = manager.parent() {
+        command.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command.spawn().map(|_| ())
+}
+
+/// Waits up to 30 s for process `pid` to exit (the manager being replaced);
+/// if it can't be waited on, carries on.
+#[cfg(windows)]
+fn wait_for_exit(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    // SAFETY: the handle is checked for null and closed after the wait.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return;
+        }
+        WaitForSingleObject(process, 30_000);
+        CloseHandle(process);
+    }
+}
+
+#[cfg(not(windows))]
+fn wait_for_exit(_pid: u32) {}
 
 #[tauri::command(async)]
 fn open_release(ctx: Shared<'_>, version: String) -> Result<(), String> {
@@ -221,6 +283,12 @@ fn open_developer_logs(ctx: Shared<'_>) -> Result<(), String> {
 }
 
 fn main() {
+    // Restarted by an update: the old manager must be gone first, or the
+    // single-instance plugin hands over to it.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(pid) = commands::wait_for_pid(&args) {
+        wait_for_exit(pid);
+    }
     let ctx = match Ctx::from_env() {
         Ok(ctx) => ctx,
         Err(why) => {
@@ -238,6 +306,17 @@ fn main() {
             }
         }))
         .setup(move |app| {
+            // Here, not before the builder: the single-instance plugin has
+            // already sent a second launch away, so only the surviving
+            // manager touches its folder and the downloaded update, and no
+            // command has run yet.
+            let shared: Shared<'_> = app.state();
+            if let Err(error) = with(shared, |c| {
+                commands::recover_at_start(c);
+                Ok(())
+            }) {
+                eprintln!("cartouche-manager: could not check for an interrupted update: {error}");
+            }
             if let Err(error) = std::env::current_exe().and_then(|exe| state.register_manager(&exe))
             {
                 eprintln!(
@@ -287,6 +366,7 @@ fn main() {
             run_developer,
             open_developer_logs,
             open_mods_folder,
+            start_wonderdraft,
             open_link,
             prepare_update,
             browse,
@@ -294,6 +374,8 @@ fn main() {
             check_updates,
             check_app_update,
             open_release,
+            download_app_update,
+            apply_app_update,
             accept_notice,
             open_repo,
             open_docs,

@@ -12,6 +12,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { bindDeveloperView } from "./developer";
 import { bindBrowse, bindTerms, hostOf, type BrowseEntry } from "./browse";
+import { setupStep, showSetup } from "./setup";
 import pkg from "../package.json";
 
 type LoaderState =
@@ -137,7 +138,9 @@ async function run(command: string, args: Record<string, unknown> = {}): Promise
     const o = await invoke<Overview>(command, args);
     draw(o);
     const changed = CHANGES.has(command) && !o.needs_notice;
-    say(o.notice ?? (changed ? "Changes apply the next time Wonderdraft starts." : null), "notice");
+    const setUp = justSetUp;
+    justSetUp = false;
+    say(o.notice ?? (setUp ? SET_UP : changed ? "Changes apply the next time Wonderdraft starts." : null), "notice");
     return o;
   } catch (e) {
     say(String(e), "error");
@@ -313,6 +316,8 @@ function updateMod(row: Row): void {
 }
 
 $("add-mod").addEventListener("click", () => openInstall("Install Mod"));
+$("browse-install").addEventListener("click", () => openInstall("Install Mod"));
+$("start-wonderdraft").addEventListener("click", () => void run("start_wonderdraft"));
 $("mod-url-form").addEventListener("submit", (event) => {
   event.preventDefault();
   void previewMod("url", modUrl.value);
@@ -353,6 +358,7 @@ modConfirm.addEventListener("click", () => {
 });
 
 function drawDir(o: Overview): void {
+  $<HTMLButtonElement>("start-wonderdraft").disabled = !o.install_dir;
   const line = $("dir-line");
   line.replaceChildren(el("span", { className: "label", textContent: "Wonderdraft:" }));
   if (o.install_dir) {
@@ -682,6 +688,66 @@ function loaderUpdateText(o: Overview): string {
   return "update ready. It installs itself once Wonderdraft is closed.";
 }
 
+const SET_UP =
+  "Cartouche is set up. Pick a mod below, or use Install Mod… on the Mods page for a ZIP. Mods start the next time Wonderdraft starts.";
+/** "Skip for now": setup stays hidden until the manager restarts. */
+let setupSkipped = false;
+let setupShown = false;
+/** Setup just finished: run() says SET_UP instead of its usual line. */
+let justSetUp = false;
+
+/** The first-run setup screen: it replaces the workspace until the folder is chosen and the loader installed. */
+function drawSetup(o: Overview): void {
+  const on = showSetup(o, setupSkipped);
+  $("setup").hidden = !on;
+  document.querySelector<HTMLElement>(".workspace")!.hidden = on;
+  // The message box goes with whichever is showing, so refusals are seen.
+  const home = on ? $("setup-body") : document.querySelector("main")!;
+  if ($("message").parentElement !== home) home.prepend($("message"));
+  if (setupShown && !on && !setupSkipped) {
+    showView("browse");
+    // Inside run(), its own message line follows; say it there instead.
+    if (busy) justSetUp = true;
+    else say(SET_UP, "notice");
+  }
+  setupShown = on;
+  if (!on) return;
+
+  const step = setupStep(o);
+  const folder = $("setup-folder-line");
+  folder.replaceChildren();
+  if (o.install_dir) {
+    folder.append(
+      el("span", { className: "ok", textContent: "✓" }),
+      el("span", { className: "path", textContent: o.install_dir }),
+      button("Change", chooseFolder, "quiet"),
+    );
+  } else if (o.default_install_dir) {
+    const dir = o.default_install_dir;
+    folder.append(
+      el("span", { textContent: "Found:" }),
+      el("span", { className: "path", textContent: dir }),
+      button("Use this folder", () => run("set_install_dir", { path: dir }), "primary"),
+      button("Choose another…", chooseFolder, "quiet"),
+    );
+  } else {
+    folder.append(
+      el("span", { className: "muted", textContent: "Choose the folder that has Wonderdraft.exe." }),
+      button("Choose folder…", chooseFolder, "primary"),
+    );
+  }
+
+  $("setup-loader").classList.toggle("waiting", step === "folder");
+  const loader = $("setup-loader-line");
+  loader.replaceChildren();
+  if (step === "folder") {
+    loader.append(el("span", { className: "muted", textContent: "Choose the folder first." }));
+  } else if (o.loader.kind === "absent") {
+    loader.append(button("Install loader", () => run("install"), "primary"));
+  }
+  if (step !== "folder" && o.refusal) loader.append(el("div", { className: "refusal", textContent: o.refusal }));
+}
+
 function drawChip(o: Overview): void {
   const chip = $("loader-chip");
   let text: string;
@@ -716,6 +782,7 @@ function drawLastRun(o: Overview): void {
 function draw(o: Overview): void {
   lastOverview = o;
   currentVersion = o.version;
+  drawSetup(o);
   drawChip(o);
   drawDir(o);
   drawLoader(o);
@@ -754,21 +821,24 @@ async function checkUpdates(manual = false): Promise<void> {
 
 type AppUpdate = { current: string; available: string | null };
 
-/** Asks whether a newer Cartouche is released. It only tells: the button
- * opens the release page, and nothing is downloaded. On start it stays quiet
- * unless it finds one; on demand it says what it found. */
+/** Asks whether a newer Cartouche is released. On start it stays quiet unless
+ * it finds one; on demand it says what it found. The notice offers Update now
+ * (downloads the release, checks it, swaps the files and restarts) and the
+ * release page. */
 async function checkAppUpdate(manual = false): Promise<void> {
   const check = $<HTMLButtonElement>("check-app-update");
   const status = $("app-update-status");
   check.disabled = true;
   try {
     const found = await invoke<AppUpdate>("check_app_update");
-    const notice = $<HTMLButtonElement>("app-update");
-    notice.hidden = !found.available;
+    const notice = $("app-update");
+    // Hidden by the user: stays hidden until restart, unless asked again.
+    notice.hidden = !found.available || (notice.dataset.dismissed === "1" && !manual);
     if (found.available) {
       const version = found.available;
-      notice.textContent = `Cartouche ${version} is available`;
-      notice.onclick = () =>
+      $("app-update-text").textContent = `Cartouche ${version} is out.`;
+      $<HTMLButtonElement>("app-update-now").onclick = () => confirmAppUpdate(version);
+      $<HTMLButtonElement>("app-update-page").onclick = () =>
         void invoke("open_release", { version }).catch((e) => say(String(e), "error"));
       status.textContent = `Cartouche ${version} is available (you have ${found.current}).`;
     } else {
@@ -783,6 +853,46 @@ async function checkAppUpdate(manual = false): Promise<void> {
   }
 }
 
+function confirmAppUpdate(version: string): void {
+  const dialog = $<HTMLDialogElement>("update-dialog");
+  $("update-text").textContent =
+    `Update Cartouche to ${version}? It downloads the release, checks it and restarts Cartouche. ` +
+    "Windows may ask for administrator rights.";
+  const close = () => dialog.close();
+  $<HTMLButtonElement>("update-yes").onclick = () => {
+    close();
+    void updateApp(version);
+  };
+  $<HTMLButtonElement>("update-no").onclick = close;
+  dialog.showModal();
+}
+
+/** Downloads and checks the release, then applies it. The window is busy for
+ * the whole flow, so no other change runs meanwhile. On success the app
+ * restarts itself, so it stays busy; on failure the buttons come back. */
+async function updateApp(version: string): Promise<void> {
+  if (busy) return;
+  busy = true;
+  document.body.classList.add("busy");
+  const now = $<HTMLButtonElement>("app-update-now");
+  const page = $<HTMLButtonElement>("app-update-page");
+  now.disabled = true;
+  page.disabled = true;
+  try {
+    say(`Downloading and checking Cartouche ${version}…`, "notice");
+    await invoke<string>("download_app_update", { version });
+    // The window exits when this resolves, so say it before.
+    say("Installing and restarting Cartouche…", "notice");
+    await invoke("apply_app_update");
+  } catch (e) {
+    say(String(e), "error");
+    now.disabled = false;
+    page.disabled = false;
+    busy = false;
+    document.body.classList.remove("busy");
+  }
+}
+
 function dialogOpen(): boolean {
   return [
     modDialog,
@@ -790,6 +900,7 @@ function dialogOpen(): boolean {
     $<HTMLDialogElement>("force-dialog"),
     $<HTMLDialogElement>("terms-dialog"),
     $<HTMLDialogElement>("remove-dialog"),
+    $<HTMLDialogElement>("update-dialog"),
   ].some(
     (d) => d.open,
   );
@@ -821,6 +932,11 @@ const browse = bindBrowse(
 
 $("check-updates").addEventListener("click", () => void checkUpdates(true));
 $("check-app-update").addEventListener("click", () => void checkAppUpdate(true));
+$("app-update-hide").addEventListener("click", () => {
+  const notice = $("app-update");
+  notice.dataset.dismissed = "1";
+  notice.hidden = true;
+});
 $("app-version").textContent = `Cartouche v${pkg.version}`;
 $<HTMLInputElement>("mod-search").addEventListener("input", (event) => {
   searchText = (event.target as HTMLInputElement).value;
@@ -829,19 +945,24 @@ $<HTMLInputElement>("mod-search").addEventListener("input", (event) => {
 const showDeveloper = bindDeveloperView();
 // Client-side only: Mods, Wonderdraft and About are views of the same overview;
 // Browse and Developer load their own data when shown.
+function showView(view: string): void {
+  for (const nav of document.querySelectorAll<HTMLButtonElement>(".nav-item[data-view]")) {
+    const on = nav.dataset.view === view;
+    nav.classList.toggle("selected", on);
+    if (on) nav.setAttribute("aria-current", "page");
+    else nav.removeAttribute("aria-current");
+    $(`view-${nav.dataset.view}`).hidden = !on;
+  }
+  if (view === "browse") void browse.load();
+  if (view === "developer") showDeveloper();
+}
 document.querySelectorAll<HTMLButtonElement>(".nav-item[data-view]").forEach((nav) =>
-  nav.addEventListener("click", () => {
-    for (const other of document.querySelectorAll<HTMLButtonElement>(".nav-item[data-view]")) {
-      const on = other === nav;
-      other.classList.toggle("selected", on);
-      if (on) other.setAttribute("aria-current", "page");
-      else other.removeAttribute("aria-current");
-      $(`view-${other.dataset.view}`).hidden = !on;
-    }
-    if (nav.dataset.view === "browse") void browse.load();
-    if (nav.dataset.view === "developer") showDeveloper();
-  }),
+  nav.addEventListener("click", () => showView(nav.dataset.view ?? "mods")),
 );
+$("setup-skip").addEventListener("click", () => {
+  setupSkipped = true;
+  if (lastOverview) drawSetup(lastOverview);
+});
 // Links go through one Rust command with a fixed allowlist of keys.
 document.querySelectorAll<HTMLButtonElement>("button[data-link]").forEach((link) =>
   link.addEventListener("click", () =>

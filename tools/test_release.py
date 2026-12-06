@@ -141,6 +141,19 @@ class SmokeTests(unittest.TestCase):
         problems = release.smoke(self.zip, "1.2.3", FakeCli("1.2.3"))
         self.assertTrue(any("evil.txt" in p for p in problems), problems)
 
+    def test_a_backslash_in_an_entry_is_refused(self):
+        # The in-app updater refuses any entry with `\`; so must the smoke.
+        top = "cartouche-1.2.3-windows-x64"
+        with zipfile.ZipFile(self.zip, "w") as bundle:
+            for name in release.ZIP_FILES:
+                info = zipfile.ZipInfo(f"{top}/{name}")
+                if name == "cartouche.exe":
+                    # Set after construction: ZipInfo() turns `\` into `/` on Windows.
+                    info.filename = f"{top}\\{name}"
+                bundle.writestr(info, b"x")
+        problems = release.zip_problems(self.zip, "1.2.3")
+        self.assertTrue(any("\\" in p and "cartouche.exe" in p for p in problems), problems)
+
     def test_a_wrong_cli_version_or_loader_version_fails(self):
         self.assertTrue(release.smoke(self.zip, "1.2.3", FakeCli("1.2.2")))
         self.assertTrue(release.smoke(self.zip, "1.2.3", FakeCli("1.2.3", loader_version="1.2.2")))

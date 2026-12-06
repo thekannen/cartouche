@@ -120,10 +120,15 @@ def zip_problems(zip_path: Path, version: str) -> list[str]:
     if zip_path.name != f"{top}.zip":
         problems.append(f"zip name {zip_path.name} is not {top}.zip")
     with zipfile.ZipFile(zip_path) as bundle:
-        names = [n for n in bundle.namelist() if not n.endswith("/")]
+        # orig_filename: on Windows, zipfile turns `\` into `/` in `filename`.
+        names = [i.orig_filename for i in bundle.infolist() if not i.orig_filename.endswith("/")]
     files = set()
     for name in names:
-        path = PurePosixPath(name.replace("\\", "/"))
+        # The in-app updater refuses any entry with `\`, so the smoke does too.
+        if "\\" in name:
+            problems.append(f"backslash (\\) in a zip entry: {name}")
+            continue
+        path = PurePosixPath(name)
         if path.is_absolute() or ".." in path.parts or len(path.parts) != 2 or path.parts[0] != top:
             problems.append(f"unexpected path in the zip: {name}")
         else:

@@ -287,6 +287,16 @@ pub fn write_override_only(
     })
 }
 
+/// Uninstall's running check: refused while Wonderdraft runs, as install
+/// is, though it only takes effect at the next start. Only a Wonderdraft
+/// target checks the process; anything else is left to `uninstall`.
+pub fn refuse_running(dir: &Path, running: &dyn Fn() -> bool) -> Result<(), InstallError> {
+    if matches!(describe_target(dir), Ok(Target::Wonderdraft { .. })) && running() {
+        return Err(InstallError::Running);
+    }
+    Ok(())
+}
+
 /// `describe_target`, then the running check. As in Worldmap MCP: only a
 /// Wonderdraft target checks the process; a stock Godot project (the
 /// fixture) is not Wonderdraft.
@@ -808,6 +818,25 @@ mod tests {
         assert!(err.to_string().contains("Wonderdraft is running"));
         assert!(!dir.join(OVERRIDE).exists());
         assert!(!state.root().exists());
+    }
+
+    #[test]
+    fn uninstall_is_refused_while_wonderdraft_runs() {
+        let (_t, dir, state) = setup();
+        install(&dir, &state, &opts()).unwrap();
+        let err = refuse_running(&dir, &|| true).unwrap_err();
+        assert!(matches!(err, InstallError::Running));
+        assert!(refuse_running(&dir, &not_running).is_ok());
+        // A stock Godot project (the fixture) is not Wonderdraft.
+        let game = _t.path().join("game");
+        fs::create_dir(&game).unwrap();
+        fs::write(
+            game.join("project.godot"),
+            "config_version=3
+",
+        )
+        .unwrap();
+        assert!(refuse_running(&game, &|| true).is_ok());
     }
 
     #[test]

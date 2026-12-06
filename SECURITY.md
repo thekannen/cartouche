@@ -31,6 +31,13 @@ community list, the list's own SECURITY.md says how it gets blocked.
   or an accidental edit. It does not protect against other programs on your
   computer: one that can change a mod's files can also open the manager. The
   loader opens no network connection and listens for nothing.
+- **Update now** downloads the release's ZIP and its `SHA256SUMS` from the
+  same GitHub release and checks one against the other. That catches a
+  corrupt or altered download. It does not protect against someone taking
+  over the release account, which could change both files. The
+  administrator step runs the `cartouche.exe` already installed in your
+  folder, never anything downloaded. Nothing is downloaded until you press
+  the button.
 - **Builds are not code-signed** yet. Windows SmartScreen may warn about an
   unknown publisher. Compare the zip's SHA-256 with `SHA256SUMS` on the
   release page before running it.

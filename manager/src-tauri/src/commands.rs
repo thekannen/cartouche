@@ -20,11 +20,13 @@ use cartouche_core::listing::{self as core_listing, ModSource, Newer};
 use cartouche_core::plan::{self, ModRow, Plan, RowStatus};
 use cartouche_core::remove;
 use cartouche_core::running;
+use cartouche_core::self_update::{self, Downloaded, Recovered};
 use cartouche_core::settings::Settings;
 use cartouche_core::state::StateDir;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 type WriteOverride = dyn Fn(&Path, &StateDir, &dyn Fn() -> bool) -> Result<OverrideWritten, InstallError>
     + Send
@@ -32,6 +34,8 @@ type WriteOverride = dyn Fn(&Path, &StateDir, &dyn Fn() -> bool) -> Result<Overr
 type Uninstall = dyn Fn(&Path, &StateDir) -> Result<String, InstallError> + Send + Sync;
 type Elevate = dyn Fn(&[String]) -> Result<i32, ElevateError> + Send + Sync;
 type Opener = dyn Fn(&Path) -> Result<(), String> + Send + Sync;
+/// Starts a program (its executable, then the folder it runs in).
+type Launch = dyn Fn(&Path, &Path) -> Result<(), String> + Send + Sync;
 /// Moves a folder to the Recycle Bin (`trash::delete` in the app).
 type Discard = dyn Fn(&Path) -> Result<(), String> + Send + Sync;
 /// Reads a source's latest release manifest (`packages::latest_release`).
@@ -53,6 +57,8 @@ pub struct Ctx {
     /// `elevate::run_elevated` in the app.
     pub elevate: Box<Elevate>,
     pub open: Box<Opener>,
+    /// Starts Wonderdraft (`start_wonderdraft`).
+    pub launch: Box<Launch>,
     /// Removes a mod's folders (`remove_mod`).
     pub discard: Box<Discard>,
     /// Where the community list is read from (`listing::list_base`).
@@ -64,6 +70,16 @@ pub struct Ctx {
     /// The loader copy (its text's version) the overview failed to replace
     /// this session: said once, then not retried until Update Loader.
     pub refresh_failed: std::sync::Mutex<Option<String>>,
+    /// The folder this manager runs from: where an update is applied.
+    pub app_dir: PathBuf,
+    /// The release Update now downloaded and checked, waiting to be applied.
+    pub pending_update: Mutex<Option<Downloaded>>,
+    /// Said by the first overview after start (an update put back), then gone.
+    pub start_notice: Mutex<Option<String>>,
+    /// A download runs, without the context held: a second one is refused.
+    pub updating: AtomicBool,
+    /// Can this process write in a folder (`self_update::writable`)?
+    pub writable: Box<dyn Fn(&Path) -> bool + Send + Sync>,
 }
 
 /// What `override.cfg` in the install folder is.
@@ -182,13 +198,27 @@ impl Ctx {
             uninstall: Box::new(|d: &Path, s: &StateDir| install::uninstall(d, s, true)),
             elevate: Box::new(elevate::run_elevated),
             open: Box::new(explore),
+            launch: Box::new(launch),
             discard: Box::new(recycle),
             list_base: listing::list_base(),
             latest: Arc::new(packages::latest_release),
             update_base: cartouche_core::app_update::update_base(),
             refresh_failed: Default::default(),
+            app_dir: app_dir()?,
+            pending_update: Default::default(),
+            start_notice: Default::default(),
+            updating: Default::default(),
+            writable: Box::new(self_update::writable),
         })
     }
+}
+
+/// The folder of the running manager.
+fn app_dir() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Cannot find the manager: {e}"))?;
+    exe.parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| format!("{} has no folder.", exe.display()))
 }
 
 /// `ShellExecuteW` with the `open` verb: the default browser gets the
@@ -231,6 +261,16 @@ fn open_url(url: &str) -> Result<(), String> {
     Err(format!(
         "Cannot open {url}: the manager runs on Windows only."
     ))
+}
+
+/// Starts `exe` in `dir`, detached: Wonderdraft keeps running when the
+/// manager closes.
+fn launch(exe: &Path, dir: &Path) -> Result<(), String> {
+    std::process::Command::new(exe)
+        .current_dir(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Cannot start {}: {e}", exe.display()))
 }
 
 /// Moves a file or folder to the Recycle Bin.
@@ -415,6 +455,12 @@ pub fn overview(ctx: &Ctx) -> Answer {
     let fp = current_fingerprint(ctx, &settings);
     // A failed write here must not stop the window drawing: say so instead.
     let mut notice = refresh_loader(ctx, &settings, &loader);
+    if let Some(said) = ctx.start_notice.lock().ok().and_then(|mut n| n.take()) {
+        notice = Some(match notice {
+            Some(later) => format!("{said} {later}"),
+            None => said,
+        });
+    }
     if switch_off_blocked(ctx, &mut settings) {
         let failed: Vec<String> = [
             settings.save(&ctx.state).map_err(text),
@@ -578,6 +624,143 @@ pub fn open_release(ctx: &Ctx, version: &str) -> Result<(), String> {
     }
     let page = cartouche_core::app_update::release_page(version);
     (ctx.open)(Path::new(&page))
+}
+
+const UPDATE_RUNNING: &str = "An update is already in progress.";
+const MANAGER_EXE: &str = "cartouche-manager.exe";
+
+/// Starts Update now's download: refused while one runs. Returns where
+/// from and the folder to save into; the caller downloads without the
+/// context held, then calls [`finish_app_update`].
+pub fn begin_app_update(ctx: &Ctx) -> Result<(ListBase, PathBuf), String> {
+    if ctx
+        .updating
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err(UPDATE_RUNNING.to_string());
+    }
+    Ok((ctx.update_base.clone(), ctx.state.root().join("update")))
+}
+
+/// `self_update::download` on a plain thread of its own: reqwest's blocking
+/// client must never run on (or be dropped by) a tokio worker.
+pub fn download_detached(
+    base: ListBase,
+    version: String,
+    dest: PathBuf,
+) -> Result<Downloaded, String> {
+    std::thread::Builder::new()
+        .name("cartouche-self-update".into())
+        .spawn(move || self_update::download(&base, env!("CARGO_PKG_VERSION"), &version, &dest))
+        .map_err(text)?
+        .join()
+        .map_err(|_| "The download stopped unexpectedly.".to_string())?
+}
+
+/// Ends the download [`begin_app_update`] started, failed or not: a good
+/// one waits for Update now. Returns its version.
+pub fn finish_app_update(ctx: &Ctx, got: Result<Downloaded, String>) -> Result<String, String> {
+    let stored = got.and_then(|got| {
+        let version = got.version.clone();
+        let mut pending = ctx.pending_update.lock().map_err(text)?;
+        *pending = Some(got);
+        Ok(version)
+    });
+    ctx.updating.store(false, Ordering::SeqCst);
+    stored
+}
+
+/// UAC was declined for the update.
+pub(crate) fn update_declined(app_dir: &Path) -> String {
+    format!(
+        "The update needs administrator rights for {}. Nothing was changed.",
+        app_dir.display()
+    )
+}
+
+/// Applies the downloaded release to the manager's folder: in-process when
+/// that folder is writable, else `cartouche --state-dir <abs> apply-update
+/// <dir> <zip> <sha256> <version>` elevated (one UAC prompt, the installed
+/// `cartouche.exe`). Returns the manager to start. The download is used
+/// once: after a failure, Update now downloads again.
+pub fn apply_app_update(ctx: &Ctx) -> Result<PathBuf, String> {
+    if ctx.updating.load(Ordering::SeqCst) {
+        return Err(UPDATE_RUNNING.to_string());
+    }
+    let got = ctx
+        .pending_update
+        .lock()
+        .map_err(text)?
+        .take()
+        .ok_or_else(|| "Download the update first.".to_string())?;
+    let dir = &ctx.app_dir;
+    let applied = if (ctx.writable)(dir) {
+        std::fs::read(&got.zip)
+            .map_err(|e| format!("Cannot read the downloaded update: {e}"))
+            .and_then(|zip| self_update::apply(dir, &zip, &got.sha256, &got.version))
+    } else {
+        let args = vec![
+            "--state-dir".into(),
+            ctx.state.root().display().to_string(),
+            "apply-update".into(),
+            dir.display().to_string(),
+            got.zip.display().to_string(),
+            got.sha256.clone(),
+            got.version.clone(),
+        ];
+        match (ctx.elevate)(&args) {
+            Err(ElevateError::Cancelled) => Err(update_declined(dir)),
+            // The zip is removed below, so the install/uninstall advice
+            // (re-run the command by hand) would name a missing file.
+            Ok(code) if code != 0 => Err(format!(
+                "The update could not be installed (administrator step exit code {code}). \
+                 Cartouche {} was kept. Try Update now again, or use Release page.",
+                env!("CARGO_PKG_VERSION")
+            )),
+            ran => elevation_outcome(&args, ran),
+        }
+    };
+    let _ = std::fs::remove_file(&got.zip);
+    applied.map(|()| dir.join(MANAGER_EXE))
+}
+
+/// The update was applied but the new manager did not start.
+pub(crate) fn restart_failed(e: impl std::fmt::Display) -> String {
+    format!(
+        "Cartouche was updated, but the new version could not be started ({e}). \
+         Close Cartouche and open it again."
+    )
+}
+
+/// At start: puts back an update cut off mid-swap, or tidies a finished
+/// one, when the manager's folder is writable (a protected folder waits for
+/// the next elevated update). What it did goes in `start_notice`. The
+/// downloaded zips go too. Called from the app's setup hook, which runs only
+/// in the manager the single-instance plugin keeps, before any command.
+pub fn recover_at_start(ctx: &Ctx) {
+    let _ = std::fs::remove_dir_all(ctx.state.root().join("update"));
+    if !(ctx.writable)(&ctx.app_dir) {
+        return;
+    }
+    let said = match self_update::recover(&ctx.app_dir) {
+        Ok(Recovered::PutBack) => "An update was interrupted; the previous Cartouche was put \
+                                   back. Restart Cartouche to make sure you are running it."
+            .to_string(),
+        Ok(_) => return,
+        Err(why) => format!("Could not finish cleaning up after an update: {why}"),
+    };
+    if let Ok(mut notice) = ctx.start_notice.lock() {
+        *notice = Some(said);
+    }
+}
+
+/// `--wait-for <pid>`: the process id the restarted manager waits on.
+pub fn wait_for_pid(args: &[String]) -> Option<u32> {
+    match args {
+        [flag, pid] if flag == "--wait-for" => pid.parse().ok(),
+        _ => None,
+    }
 }
 
 fn row(r: &ModRow, settings: &Settings, last: Option<&LastRun>, mods_dir: &Path) -> Row {
@@ -1219,12 +1402,17 @@ fn install_dir(settings: &Settings) -> Result<PathBuf, String> {
 
 /// Runs `cartouche args...` elevated; `Ok` only when it exited 0.
 fn elevated(ctx: &Ctx, args: Vec<String>) -> Result<(), String> {
-    match (ctx.elevate)(&args) {
+    elevation_outcome(&args, (ctx.elevate)(&args))
+}
+
+/// What an elevated `cartouche args...` run came to.
+fn elevation_outcome(args: &[String], ran: Result<i32, ElevateError>) -> Result<(), String> {
+    match ran {
         Ok(0) => Ok(()),
         Ok(code) => Err(format!(
             "The administrator step failed (cartouche exit code {code}). To see why, run this from \
              an administrator terminal: cartouche {}",
-            elevate::command_line(&args)
+            elevate::command_line(args)
         )),
         Err(ElevateError::Cancelled) => Err(DECLINED.to_string()),
         Err(e) => Err(e.to_string()),
@@ -1276,6 +1464,7 @@ pub fn install(ctx: &Ctx) -> Answer {
 pub fn uninstall(ctx: &Ctx) -> Answer {
     let settings = load(ctx)?;
     let dir = install_dir(&settings)?;
+    install::refuse_running(&dir, &|| (ctx.running)()).map_err(text)?;
     let notice = match (ctx.uninstall)(&dir, &ctx.state) {
         Ok(said) => said,
         Err(InstallError::NeedsAdmin(_)) => {
@@ -1319,6 +1508,25 @@ pub fn open_log(ctx: &Ctx) -> Answer {
     }
     (ctx.open)(&log)?;
     overview(ctx)
+}
+
+/// Starts Wonderdraft from the manager: the known executable, in its folder.
+/// Without the loader it starts plain, with no mods.
+pub fn start_wonderdraft(ctx: &Ctx) -> Answer {
+    if (ctx.running)() {
+        return Err("Wonderdraft is already running.".into());
+    }
+    let settings = load(ctx)?;
+    let dir = install_dir(&settings)?;
+    let exe = known_exe(ctx, &settings).ok_or("Choose the Wonderdraft folder first.")?;
+    (ctx.launch)(&exe, &dir)?;
+    let mut o = overview(ctx)?;
+    o.notice = Some(match o.loader {
+        LoaderState::Ours => "Starting Wonderdraft…".to_string(),
+        _ => "Starting Wonderdraft… The loader isn't installed, so it starts without mods."
+            .to_string(),
+    });
+    Ok(o)
 }
 
 pub fn open_mods_folder(ctx: &Ctx) -> Answer {
@@ -1412,13 +1620,57 @@ mod tests {
             uninstall: Box::new(|d: &Path, s: &StateDir| install::uninstall(d, s, true)),
             elevate: Box::new(|_: &[String]| panic!("no elevation expected")),
             open: Box::new(|_: &Path| Ok(())),
+            launch: Box::new(|_: &Path, _: &Path| Ok(())),
             discard: Box::new(|p: &Path| fs::remove_dir_all(p).map_err(|e| e.to_string())),
             // No list there: offline, nothing listed, nothing blocked.
             list_base: ListBase::Folder(w._tmp.path().join("no-list")),
             latest: Arc::new(|_: &ModSource| Err("offline".to_string())),
             update_base: ListBase::Folder(w._tmp.path().join("no-release")),
             refresh_failed: Default::default(),
+            app_dir: w._tmp.path().join("app"),
+            pending_update: Default::default(),
+            start_notice: Default::default(),
+            updating: Default::default(),
+            writable: Box::new(|_: &Path| true),
         }
+    }
+
+    #[test]
+    fn start_wonderdraft_launches_the_known_exe_in_its_folder() {
+        let w = world();
+        let mut c = ctx(&w);
+        let seen: Arc<std::sync::Mutex<Vec<(PathBuf, PathBuf)>>> = Default::default();
+        let log = seen.clone();
+        c.launch = Box::new(move |exe: &Path, dir: &Path| {
+            log.lock()
+                .unwrap()
+                .push((exe.to_path_buf(), dir.to_path_buf()));
+            Ok(())
+        });
+        set_install_dir(&c, &w.dir.to_string_lossy()).unwrap();
+        let o = start_wonderdraft(&c).unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec![(w.exe.clone(), w.dir.clone())]);
+        assert!(o.notice.unwrap().contains("Starting Wonderdraft"));
+    }
+
+    #[test]
+    fn start_wonderdraft_refuses_when_it_is_running() {
+        let w = world();
+        let mut c = ctx(&w);
+        set_install_dir(&c, &w.dir.to_string_lossy()).unwrap();
+        c.running = Box::new(|| true);
+        c.launch = Box::new(|_: &Path, _: &Path| panic!("no launch expected"));
+        let err = start_wonderdraft(&c).unwrap_err();
+        assert_eq!(err, "Wonderdraft is already running.");
+    }
+
+    #[test]
+    fn start_wonderdraft_needs_the_folder() {
+        let w = world();
+        let mut c = ctx(&w);
+        c.launch = Box::new(|_: &Path, _: &Path| panic!("no launch expected"));
+        let err = start_wonderdraft(&c).unwrap_err();
+        assert_eq!(err, "Choose the Wonderdraft folder first.");
     }
 
     const NO_MODS: &str = r#"{"format":1,"mods":[]}"#;
@@ -2842,6 +3094,23 @@ mod tests {
     }
 
     #[test]
+    fn uninstall_refuses_while_wonderdraft_runs() {
+        let w = world();
+        let wd = w._tmp.path().join("Wonderdraft");
+        fs::create_dir_all(&wd).unwrap();
+        fs::write(wd.join("Wonderdraft.exe"), b"").unwrap();
+        fs::write(wd.join("Wonderdraft.pck"), b"").unwrap();
+        let mut c = ctx(&w);
+        set_install_dir(&c, &wd.to_string_lossy()).unwrap();
+        install(&c).unwrap();
+        c.running = Box::new(|| true);
+        c.elevate = Box::new(|_: &[String]| panic!("no elevation expected"));
+        let err = uninstall(&c).unwrap_err();
+        assert!(err.contains("Wonderdraft is running"), "{err}");
+        assert!(wd.join("override.cfg").is_file());
+    }
+
+    #[test]
     fn elevated_uninstall_says_what_it_did() {
         // A hand-added section is named, elevated too.
         let w = world();
@@ -2930,5 +3199,302 @@ mod tests {
             vec![PathBuf::from("https://github.com/thekannen/cartouche")]
         );
         assert!(LINKS.iter().all(|(_, u)| u.starts_with("https://")));
+    }
+
+    // ---- In-app update (apply, restart, recover) ----
+
+    const NEXT: &str = "9.9.9";
+
+    /// A release zip for `NEXT` whose files hold `new <name>`.
+    fn release_zip() -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for name in ["cartouche-manager.exe", "cartouche.exe"] {
+            zip.start_file(
+                format!("cartouche-{NEXT}-windows-x64/{name}"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(format!("new {name}").as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// `app_dir` holds the old programs; a downloaded release is pending.
+    fn pending_release(c: &Ctx) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        fs::create_dir_all(&c.app_dir).unwrap();
+        for name in ["cartouche-manager.exe", "cartouche.exe"] {
+            fs::write(c.app_dir.join(name), format!("old {name}")).unwrap();
+        }
+        let bytes = release_zip();
+        let dest = c.state.root().join("update");
+        fs::create_dir_all(&dest).unwrap();
+        let zip = dest.join(self_update::zip_name(NEXT));
+        fs::write(&zip, &bytes).unwrap();
+        let sha256 = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        *c.pending_update.lock().unwrap() = Some(self_update::Downloaded {
+            zip: zip.clone(),
+            sha256,
+            version: NEXT.to_string(),
+        });
+        zip
+    }
+
+    fn manager_text(c: &Ctx) -> String {
+        fs::read_to_string(c.app_dir.join("cartouche-manager.exe")).unwrap()
+    }
+
+    #[test]
+    fn apply_app_update_runs_in_process_when_writable() {
+        let w = world();
+        let c = ctx(&w);
+        let zip = pending_release(&c);
+        let started = apply_app_update(&c).unwrap();
+        assert_eq!(started, c.app_dir.join("cartouche-manager.exe"));
+        assert_eq!(manager_text(&c), "new cartouche-manager.exe");
+        assert_eq!(
+            fs::read_to_string(c.app_dir.join("cartouche.exe")).unwrap(),
+            "new cartouche.exe"
+        );
+        assert!(c.pending_update.lock().unwrap().is_none());
+        assert!(!zip.exists(), "the downloaded zip is removed");
+    }
+
+    /// `app_dir` is not writable: one elevated `apply-update`, its args
+    /// recorded.
+    fn apply_elevated(w: &World, app_dir: PathBuf) -> (Ctx, Vec<Vec<String>>) {
+        let mut c = ctx(w);
+        c.app_dir = app_dir;
+        c.writable = Box::new(|_: &Path| false);
+        pending_release(&c);
+        let seen: Arc<Mutex<Vec<Vec<String>>>> = Default::default();
+        let log = seen.clone();
+        c.elevate = Box::new(move |args: &[String]| {
+            log.lock().unwrap().push(args.to_vec());
+            Ok(0)
+        });
+        let started = apply_app_update(&c).unwrap();
+        assert_eq!(started, c.app_dir.join("cartouche-manager.exe"));
+        let calls = seen.lock().unwrap().clone();
+        (c, calls)
+    }
+
+    #[test]
+    fn apply_app_update_elevates_once_when_not_writable() {
+        let w = world();
+        let (c, calls) = apply_elevated(&w, w._tmp.path().join("app"));
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        let args = &calls[0];
+        assert_eq!(args[0], "--state-dir");
+        assert_eq!(args[1], c.state.root().display().to_string());
+        assert_eq!(args[2], "apply-update");
+        assert_eq!(args[3], c.app_dir.display().to_string());
+        assert_eq!(args[6], NEXT);
+        assert_eq!(args.len(), 7, "{args:?}");
+        assert!(c.pending_update.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn apply_app_update_elevated_quotes_a_folder_with_a_space() {
+        let w = world();
+        let app = w._tmp.path().join("Program Files").join("Cartouche");
+        let (c, calls) = apply_elevated(&w, app);
+        let args = &calls[0];
+        assert!(args.contains(&c.app_dir.display().to_string()), "{args:?}");
+        let line = elevate::command_line(args);
+        let quoted = format!("\"{}\"", c.app_dir.display());
+        assert!(line.contains(&quoted), "{line}");
+    }
+
+    #[test]
+    fn apply_app_update_declined_changes_nothing() {
+        let w = world();
+        let mut c = ctx(&w);
+        c.writable = Box::new(|_: &Path| false);
+        pending_release(&c);
+        c.elevate = Box::new(|_: &[String]| Err(ElevateError::Cancelled));
+        let err = apply_app_update(&c).unwrap_err();
+        assert_eq!(err, update_declined(&c.app_dir));
+        assert!(err.contains("Nothing was changed"), "{err}");
+        assert_eq!(manager_text(&c), "old cartouche-manager.exe");
+        assert!(!c.app_dir.join(self_update::STAGING).exists());
+    }
+
+    #[test]
+    fn apply_app_update_elevated_failure_says_the_old_version_was_kept() {
+        let w = world();
+        let mut c = ctx(&w);
+        c.writable = Box::new(|_: &Path| false);
+        let zip = pending_release(&c);
+        c.elevate = Box::new(|_: &[String]| Ok(3));
+        let err = apply_app_update(&c).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "The update could not be installed (administrator step exit code 3). \
+                 Cartouche {} was kept. Try Update now again, or use Release page.",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        assert!(!err.contains("administrator terminal"), "{err}");
+        assert!(!zip.exists(), "the downloaded zip is removed");
+    }
+
+    #[test]
+    fn restart_failed_reads_as_one_sentence_pair() {
+        assert_eq!(
+            restart_failed("access denied"),
+            "Cartouche was updated, but the new version could not be started (access denied). \
+             Close Cartouche and open it again."
+        );
+    }
+
+    #[test]
+    fn apply_app_update_without_a_download_refuses() {
+        let w = world();
+        let c = ctx(&w);
+        let err = apply_app_update(&c).unwrap_err();
+        assert!(err.contains("Download"), "{err}");
+    }
+
+    #[test]
+    fn a_failed_apply_keeps_the_old_programs() {
+        let w = world();
+        let c = ctx(&w);
+        pending_release(&c);
+        c.pending_update.lock().unwrap().as_mut().unwrap().sha256 = "00".repeat(32);
+        let err = apply_app_update(&c).unwrap_err();
+        assert!(err.contains("SHA-256"), "{err}");
+        assert_eq!(manager_text(&c), "old cartouche-manager.exe");
+        // Cleared: Update now runs the whole flow again.
+        assert!(c.pending_update.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_second_update_is_refused_while_one_runs() {
+        let w = world();
+        let c = ctx(&w);
+        c.updating.store(true, Ordering::SeqCst);
+        assert_eq!(
+            begin_app_update(&c).unwrap_err(),
+            "An update is already in progress."
+        );
+        pending_release(&c);
+        assert_eq!(
+            apply_app_update(&c).unwrap_err(),
+            "An update is already in progress."
+        );
+    }
+
+    #[test]
+    fn a_download_sets_and_clears_the_update_flag() {
+        let w = world();
+        let c = ctx(&w);
+        let (base, dest) = begin_app_update(&c).unwrap();
+        assert_eq!(base, c.update_base);
+        assert_eq!(dest, c.state.root().join("update"));
+        assert!(c.updating.load(Ordering::SeqCst));
+        // A failed download clears it and stores nothing.
+        let err = finish_app_update(&c, Err("offline".into())).unwrap_err();
+        assert_eq!(err, "offline");
+        assert!(!c.updating.load(Ordering::SeqCst));
+        assert!(c.pending_update.lock().unwrap().is_none());
+        // A good one is stored for Update now.
+        begin_app_update(&c).unwrap();
+        let got = self_update::Downloaded {
+            zip: dest.join("x.zip"),
+            sha256: "ab".into(),
+            version: NEXT.into(),
+        };
+        assert_eq!(finish_app_update(&c, Ok(got)).unwrap(), NEXT);
+        assert!(!c.updating.load(Ordering::SeqCst));
+        assert!(c.pending_update.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn start_notice_is_shown_once() {
+        let w = world();
+        let c = ctx(&w);
+        *c.start_notice.lock().unwrap() = Some("Said once.".into());
+        let first = overview(&c).unwrap().notice.unwrap();
+        assert!(first.contains("Said once."), "{first}");
+        assert_eq!(overview(&c).unwrap().notice, None);
+    }
+
+    #[test]
+    fn recover_at_start_puts_back_an_interrupted_update() {
+        let w = world();
+        let c = ctx(&w);
+        fs::create_dir_all(c.app_dir.join(self_update::STAGING)).unwrap();
+        // Cut off mid-swap: the manager was moved aside, its new copy not in.
+        fs::write(
+            c.app_dir.join(self_update::STAGING).join("swap-started"),
+            "cartouche-manager.exe\n",
+        )
+        .unwrap();
+        fs::write(
+            c.app_dir
+                .join(self_update::STAGING)
+                .join("cartouche-manager.exe"),
+            "new",
+        )
+        .unwrap();
+        fs::write(c.app_dir.join("cartouche-manager.exe.old"), "old").unwrap();
+        recover_at_start(&c);
+        assert_eq!(manager_text(&c), "old");
+        assert_eq!(
+            c.start_notice.lock().unwrap().as_deref(),
+            Some(
+                "An update was interrupted; the previous Cartouche was put back. \
+                 Restart Cartouche to make sure you are running it."
+            )
+        );
+    }
+
+    #[test]
+    fn recover_at_start_notice_reaches_the_first_overview() {
+        let w = world();
+        let c = ctx(&w);
+        fs::create_dir_all(c.app_dir.join(self_update::STAGING)).unwrap();
+        fs::write(
+            c.app_dir.join(self_update::STAGING).join("swap-started"),
+            "cartouche-manager.exe
+",
+        )
+        .unwrap();
+        fs::write(c.app_dir.join("cartouche-manager.exe.old"), "old").unwrap();
+        let zip = c.state.root().join("update").join("left.zip");
+        fs::create_dir_all(zip.parent().unwrap()).unwrap();
+        fs::write(&zip, b"").unwrap();
+        recover_at_start(&c);
+        assert!(!zip.exists(), "downloaded zips go at start");
+        let notice = overview(&c).unwrap().notice.unwrap();
+        assert!(notice.contains("was put back"), "{notice}");
+        assert_eq!(overview(&c).unwrap().notice, None);
+    }
+
+    #[test]
+    fn recover_at_start_skips_a_folder_it_cannot_write() {
+        let w = world();
+        let mut c = ctx(&w);
+        c.writable = Box::new(|_: &Path| false);
+        fs::create_dir_all(&c.app_dir).unwrap();
+        fs::write(c.app_dir.join("cartouche-manager.exe.old"), "old").unwrap();
+        recover_at_start(&c);
+        assert!(c.app_dir.join("cartouche-manager.exe.old").exists());
+        assert!(c.start_notice.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn wait_for_reads_only_its_own_arguments() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(wait_for_pid(&args(&["--wait-for", "42"])), Some(42));
+        assert_eq!(wait_for_pid(&args(&[])), None);
+        assert_eq!(wait_for_pid(&args(&["--wait-for", "x"])), None);
+        assert_eq!(wait_for_pid(&args(&["--other", "42"])), None);
     }
 }

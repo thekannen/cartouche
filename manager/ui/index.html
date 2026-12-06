@@ -18,6 +18,30 @@
         <span class="sub">Mod manager for Wonderdraft</span>
       </header>
 
+      <div id="app-update" class="update-banner" role="status" hidden>
+        <span id="app-update-text"></span>
+        <button type="button" id="app-update-now" class="small primary">Update now</button>
+        <button type="button" id="app-update-page" class="quiet small">Release page</button>
+        <button type="button" id="app-update-hide" class="quiet small hide" aria-label="Hide until Cartouche restarts" title="Hide until Cartouche restarts">&times;</button>
+      </div>
+
+      <section id="setup" class="first-run" aria-labelledby="setup-title" hidden>
+        <div class="first-run-body" id="setup-body">
+          <h2 class="page-title" id="setup-title">Set up Cartouche</h2>
+          <p class="hint">Two steps before you add mods: tell Cartouche where Wonderdraft is, then install the small loader that lets Wonderdraft start mods.</p>
+          <section class="setup step" id="setup-folder" aria-labelledby="setup-folder-title">
+            <h3 id="setup-folder-title"><span class="step-no">1</span>Wonderdraft folder</h3>
+            <div class="line" id="setup-folder-line"></div>
+          </section>
+          <section class="setup step" id="setup-loader" aria-labelledby="setup-loader-title">
+            <h3 id="setup-loader-title"><span class="step-no">2</span>Install the loader</h3>
+            <p class="hint">Adds one file, override.cfg, beside Wonderdraft; it changes no program file. Close Wonderdraft first. Windows may ask for permission.</p>
+            <div class="line" id="setup-loader-line"></div>
+          </section>
+          <div class="line"><button type="button" class="doc-link" id="setup-skip">Skip for now</button></div>
+        </div>
+      </section>
+
       <div class="workspace">
         <nav class="sidebar" aria-label="Workspace">
           <div class="section-label">WORKSPACE</div>
@@ -65,6 +89,9 @@
             <div class="list" id="browse-rows"></div>
             <p class="hint" id="browse-hint"></p>
             <p class="hint browse-foot">
+              <span>Have a ZIP or a link?</span>
+              <button type="button" class="doc-link" id="browse-install">Install Mod…</button>
+              <span aria-hidden="true">·</span>
               <button type="button" class="doc-link" id="browse-terms">Terms</button>
             </p>
           </section>
@@ -75,6 +102,7 @@
                 <h2 class="page-title">Wonderdraft</h2>
                 <p class="count">Install folder and loader</p>
               </div>
+              <button type="button" id="start-wonderdraft" class="primary" disabled>Start Wonderdraft</button>
             </div>
             <section class="setup" aria-label="Install">
               <div class="line" id="dir-line"></div>
@@ -189,7 +217,6 @@
         <span class="chip" id="loader-chip"></span>
         <span class="mono muted" id="last-run"></span>
         <span class="mono muted" id="app-version"></span>
-        <button type="button" id="app-update" class="quiet small accent" hidden></button>
         <span class="buttons">
           <button type="button" id="open-log" class="quiet small">Open log</button>
           <button type="button" id="open-mods" class="quiet small">Open mods folder</button>
@@ -234,6 +261,15 @@
       <div class="buttons">
         <button type="button" id="force-yes" class="warn">Turn it on anyway</button>
         <button type="button" id="force-no">Cancel</button>
+      </div>
+    </dialog>
+
+    <dialog id="update-dialog" aria-labelledby="update-title" aria-describedby="update-text">
+      <h2 id="update-title">Update Cartouche</h2>
+      <p id="update-text"></p>
+      <div class="buttons">
+        <button type="button" id="update-yes">Update</button>
+        <button type="button" id="update-no">Cancel</button>
       </div>
     </dialog>
 

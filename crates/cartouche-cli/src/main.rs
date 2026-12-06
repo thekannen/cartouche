@@ -92,6 +92,15 @@ enum Command {
     Hash { id: String },
     #[command(hide = true)]
     RestartAfterExit { pid: u32, nonce: u64 },
+    /// The manager's self-update step, run elevated when the install folder
+    /// needs administrator rights. Takes no state folder.
+    #[command(hide = true)]
+    ApplyUpdate {
+        install: PathBuf,
+        zip: PathBuf,
+        sha256: String,
+        version: String,
+    },
     /// Rewrite plan.json.
     Plan,
     /// Read the community list and blocklist (CARTOUCHE_LIST_URL overrides
@@ -143,6 +152,12 @@ fn run(cli: Cli) -> Done {
     match &cli.command {
         Command::Validate { dir } => return validate(dir),
         Command::CheckListing { repo, id } => return check_listing(repo, id.as_deref()),
+        Command::ApplyUpdate {
+            install,
+            zip,
+            sha256,
+            version,
+        } => return apply_update(install, zip, sha256, version),
         _ => {}
     }
     let state = state_dir(cli.state_dir.as_deref())?;
@@ -156,6 +171,7 @@ fn run(cli: Cli) -> Done {
             }
         }
         Command::Uninstall { dir, copy_kept } => {
+            install::refuse_running(&dir, &running::wonderdraft_running).map_err(refused)?;
             let said = install::uninstall(&dir, &state, !copy_kept).map_err(refused)?;
             println!("{said}");
             Ok(())
@@ -202,7 +218,7 @@ fn run(cli: Cli) -> Done {
             restart::after_exit(&state, pid, nonce).map_err(refused)
         }
         Command::RefreshList => refresh_list(&state, exe),
-        Command::Validate { .. } | Command::CheckListing { .. } => {
+        Command::Validate { .. } | Command::CheckListing { .. } | Command::ApplyUpdate { .. } => {
             unreachable!("run before the state folder")
         }
         Command::Plan => {
@@ -301,6 +317,24 @@ fn validate(dir: &Path) -> Done {
 
 /// `--state-dir` (absolute only, so the elevated run never needs
 /// %USERPROFILE%), else `StateDir::resolve`.
+/// The downloaded zip is capped at 64 MiB upstream; refuse a bigger file.
+const MAX_UPDATE_ZIP: u64 = 64 * 1024 * 1024;
+
+fn apply_update(install: &Path, zip: &Path, sha256: &str, version: &str) -> Done {
+    let size = std::fs::metadata(zip)
+        .map_err(|e| refused(format!("Cannot read {}: {e}", zip.display())))?
+        .len();
+    if size > MAX_UPDATE_ZIP {
+        return Err(refused(format!(
+            "{} is larger than 64 MiB; refusing it.",
+            zip.display()
+        )));
+    }
+    let bytes =
+        std::fs::read(zip).map_err(|e| refused(format!("Cannot read {}: {e}", zip.display())))?;
+    cartouche_core::self_update::apply(install, &bytes, sha256, version).map_err(refused)
+}
+
 fn state_dir(given: Option<&Path>) -> Result<StateDir, Fail> {
     match given {
         Some(path) if path.is_absolute() => Ok(StateDir::at(path.to_path_buf())),

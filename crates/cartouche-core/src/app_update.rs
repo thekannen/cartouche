@@ -2,6 +2,7 @@
 //! (`{"format":1,"version":"X.Y.Z"}`), read from the newest release's
 //! downloads. The check only tells: the release page link is built here from
 //! the version, never taken from the file, and nothing is downloaded or run.
+//! Update now (`self_update::download`) is what downloads, and only on request.
 
 use crate::net::{self, ListBase};
 use serde::Deserialize;

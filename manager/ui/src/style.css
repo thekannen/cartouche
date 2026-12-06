@@ -546,10 +546,31 @@ button.warn {
   color: var(--error-ink);
 }
 
-/* A newer Cartouche is released: the status bar's link to its page. */
-.statusbar button.accent {
-  color: var(--accent);
-  font-weight: 600;
+/* A newer Cartouche is released: a slim bar under the title. */
+.update-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  background: var(--notice-bg);
+  border-bottom: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+}
+
+.update-banner[hidden] {
+  display: none;
+}
+
+.update-banner button.small {
+  margin: 0;
+}
+
+.update-banner button.hide {
+  margin-left: auto;
+  border-color: transparent;
+  background: transparent;
+  font-size: 16px;
 }
 
 button.small {
@@ -949,4 +970,54 @@ button.doc-link:disabled {
   display: flex;
   gap: 8px;
   align-items: center;
+}
+
+/* First-run setup: replaces the workspace until the folder is chosen and the
+   loader installed. */
+.workspace[hidden],
+.first-run[hidden] {
+  display: none;
+}
+
+.first-run {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 32px 24px;
+  display: flex;
+  justify-content: center;
+}
+
+.first-run-body {
+  width: 100%;
+  max-width: 640px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.first-run-body .hint {
+  margin: 0;
+}
+
+.step h3 {
+  margin: 4px 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.step-no {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-pill);
+  color: var(--accent);
+  font: 500 12px/1 var(--font-mono);
+}
+
+.step.waiting {
+  opacity: 0.6;
 }

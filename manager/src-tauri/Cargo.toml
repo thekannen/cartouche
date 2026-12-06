@@ -32,6 +32,8 @@ base64 = "0.21"
 tokio = { version = "1", features = ["rt", "time"] }
 # Builds mod ZIPs for the install tests (the version core already uses).
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Hashes the release zips in the self-update tests (the version core uses).
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

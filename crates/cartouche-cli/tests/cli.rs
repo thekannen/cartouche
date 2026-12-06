@@ -646,3 +646,99 @@ fn validate_needs_no_state_folder() {
         stdout(&out)
     );
 }
+
+const RELEASE_FILES: [&str; 6] = [
+    "README.md",
+    "LICENSE",
+    "NOTICE.md",
+    "loader.zip",
+    "cartouche-manager.exe",
+    "cartouche.exe",
+];
+
+/// A release zip for 1.0.1 whose files each contain their own name.
+fn release_zip() -> Vec<u8> {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for name in RELEASE_FILES {
+        zip.start_file(
+            format!("cartouche-1.0.1-windows-x64/{name}"),
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(name.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// An install folder holding the old files, and the zip on disk.
+fn update_setup() -> (tempfile::TempDir, PathBuf, PathBuf, Vec<u8>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let install = tmp.path().join("install");
+    fs::create_dir(&install).unwrap();
+    for name in RELEASE_FILES {
+        fs::write(install.join(name), b"old").unwrap();
+    }
+    let bytes = release_zip();
+    let zip_path = tmp.path().join("cartouche-1.0.1-windows-x64.zip");
+    fs::write(&zip_path, &bytes).unwrap();
+    (tmp, install, zip_path, bytes)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[test]
+fn apply_update_swaps_files() {
+    let (tmp, install, zip_path, bytes) = update_setup();
+    let out = cartouche(
+        &tmp.path().join("state"),
+        &[
+            "apply-update",
+            install.to_str().unwrap(),
+            zip_path.to_str().unwrap(),
+            &sha256_hex(&bytes),
+            "1.0.1",
+        ],
+    );
+    ok(&out);
+    assert!(out.stdout.is_empty());
+    for name in RELEASE_FILES {
+        assert_eq!(fs::read(install.join(name)).unwrap(), name.as_bytes());
+    }
+}
+
+#[test]
+fn apply_update_refuses_a_bad_hash() {
+    let (tmp, install, zip_path, _) = update_setup();
+    let out = cartouche(
+        &tmp.path().join("state"),
+        &[
+            "apply-update",
+            install.to_str().unwrap(),
+            zip_path.to_str().unwrap(),
+            &"0".repeat(64),
+            "1.0.1",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.starts_with("cartouche: "), "{err}");
+    assert!(err.contains("does not match"), "{err}");
+    for name in RELEASE_FILES {
+        assert_eq!(fs::read(install.join(name)).unwrap(), b"old");
+    }
+}
+
+#[test]
+fn apply_update_is_not_in_help() {
+    let (tmp, ..) = update_setup();
+    let out = cartouche(&tmp.path().join("state"), &["--help"]);
+    ok(&out);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("apply-update"));
+}

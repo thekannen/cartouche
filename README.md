@@ -22,6 +22,9 @@ Megasploot or Tailwind Games, LLC.
   until they're ready, instead of breaking your map.
 - **Keeps mods up to date.** **Check for updates** finds newer releases
   of the mods you installed from GitHub.
+- **Updates itself on request.** When a newer Cartouche is out, **Update
+  now** downloads it, checks it and restarts into it. Nothing happens until
+  you press it.
 - **Gives mods a home in Wonderdraft.** A **Mods** menu, and a dock where
   mods put their settings panels.
 - **Leaves Wonderdraft untouched.** Cartouche adds one small file beside
@@ -47,24 +50,27 @@ Windows, with your own copy of Wonderdraft.
    [Releases](https://github.com/thekannen/cartouche/releases/latest).
 2. **Unzip it** somewhere you keep programs, such as `C:\Tools\Cartouche`.
    Keep the two `.exe` files together, in a folder only you can change.
-3. **Run `cartouche-manager.exe`.** Point it at your Wonderdraft folder
-   (usually `C:\Program Files\Wonderdraft`), then press **Install**.
-   Windows asks for administrator rights once.
-4. **Start Wonderdraft once**, then come back to Cartouche. It notes your
+3. **Run `cartouche-manager.exe`.** The first time, it opens on **Set up
+   Cartouche**: choose your Wonderdraft folder (it offers
+   `C:\Program Files\Wonderdraft` when it finds it), then press
+   **Install loader**. Windows asks for administrator rights once.
+4. **Start Wonderdraft once** (**Start Wonderdraft** on Cartouche's
+   Wonderdraft page does it), then come back to Cartouche. It notes your
    Wonderdraft version.
 5. **Add mods.** Choose **Install Mod…**, turn the mod on, and choose
    **Mods ▸ Restart Wonderdraft to Apply** in Wonderdraft.
 
-> Windows SmartScreen may say the publisher is unknown, because Cartouche
-> isn't code-signed yet. To check your download, compare the ZIP's SHA-256
-> with `SHA256SUMS` on the release page. The full steps, including updating
-> and uninstalling, are in [INSTALL.txt](packaging/INSTALL.txt).
+> Windows SmartScreen may say "Windows protected your PC" and that the
+> publisher is unknown, because Cartouche isn't code-signed yet. Choose
+> **Run anyway** (on some versions, **More info** first). To check your
+> download, compare the ZIP's SHA-256 with `SHA256SUMS` on the release
+> page. The full steps, including updating and uninstalling, are in [INSTALL.txt](packaging/INSTALL.txt).
 
 **After a Wonderdraft update,** open Cartouche once (**Mods ▸ Manage
 Mods…**), then restart Wonderdraft.
 
-**Back to plain Wonderdraft:** press **Uninstall** in Cartouche. Your mods
-and their settings are kept in case you come back.
+**Back to plain Wonderdraft:** close Wonderdraft, then press **Uninstall**
+in Cartouche. Your mods and their settings are kept in case you come back.
 
 ## Write mods
 

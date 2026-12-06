@@ -8,31 +8,44 @@ Windows only. You need your own copy of Wonderdraft.
    and cartouche.exe together, in a folder only you can change: the
    manager runs cartouche.exe with administrator rights to write one file
    beside Wonderdraft.
-3. Run cartouche-manager.exe, point it at your Wonderdraft folder
-   (usually C:\Program Files\Wonderdraft) and press Install. Windows asks
+3. Run cartouche-manager.exe. The first time, it opens on "Set up
+   Cartouche": choose your Wonderdraft folder (usually
+   C:\Program Files\Wonderdraft) and press Install loader. Windows asks
    for administrator rights once.
-4. Start Wonderdraft once, then return to Cartouche: it notes your
+4. Start Wonderdraft once (Start Wonderdraft on Cartouche's Wonderdraft
+   page does it), then return to Cartouche: it notes your
    Wonderdraft version and prepares the mods you turned on.
 5. Add mods: choose Install Mod... in Cartouche, turn the mod on, then
    choose Mods > Restart Wonderdraft to Apply in Wonderdraft.
 
-Windows SmartScreen may warn that the publisher is unknown, because this
-build is not code-signed. Compare the zip's SHA-256 with SHA256SUMS from
-the release page before running it.
+Windows SmartScreen may say "Windows protected your PC" and that the
+publisher is unknown, because this build is not code-signed. Choose Run
+anyway (on some versions, More info first). Compare the zip's SHA-256
+with SHA256SUMS from the release page before running it.
 
 After a Wonderdraft update: Wonderdraft starts with no mods, and its Mods
 menu says so. Open Cartouche once (Mods > Manage Mods...), then restart
 Wonderdraft.
 
-Updating Cartouche: it says when a newer version is out and links its
-release page. Close Wonderdraft and Cartouche, unzip the new release, and
-start its cartouche-manager.exe: it updates its loader by itself. Then
-delete the old folder (and any shortcut to it), so the older manager is not
-started by mistake.
+Updating Cartouche: it says when a newer version is out. Press Update now:
+Cartouche asks you to confirm, downloads the release, checks it, replaces
+its own files and restarts. Windows asks for administrator rights once only
+if its folder needs them (for example under Program Files). Nothing is
+downloaded until you press the button. If an update is cut off, the next
+start puts the previous version back (in a folder that needs administrator
+rights, such as Program Files, this happens at the next update instead).
+If cartouche-manager.exe is missing afterwards, rename
+cartouche-manager.exe.old back to cartouche-manager.exe; if cartouche.exe
+is missing, rename cartouche.exe.old back to cartouche.exe.
 
-Back to plain Wonderdraft: press Uninstall in Cartouche, or delete the
-override.cfg that Cartouche wrote beside Wonderdraft. Your mods and their
-data stay in %USERPROFILE%\.cartouche.
+The manual way still works: use Release page, close Wonderdraft and
+Cartouche, unzip the new release, and start its cartouche-manager.exe: it
+updates its loader by itself. Then delete the old folder (and any shortcut
+to it), so the older manager is not started by mistake.
+
+Back to plain Wonderdraft: close Wonderdraft, then press Uninstall in
+Cartouche (or delete the override.cfg that Cartouche wrote beside
+Wonderdraft). Your mods and their data stay in %USERPROFILE%\.cartouche.
 
 Unofficial: not made, sponsored or endorsed by Megasploot or Tailwind
 Games, LLC. Includes no Wonderdraft software, scripts, maps or art.

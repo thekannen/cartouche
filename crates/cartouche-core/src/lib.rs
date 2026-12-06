@@ -13,5 +13,6 @@ pub mod package;
 pub mod plan;
 pub mod remove;
 pub mod running;
+pub mod self_update;
 pub mod settings;
 pub mod state;

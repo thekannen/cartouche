@@ -14,9 +14,13 @@ release from that release's acceptance tests.
     signed app bundle. Cartouche never changes Wonderdraft's own files.
 - **Not code-signed.** Windows SmartScreen may warn about an unknown
   publisher. Check the zip against `SHA256SUMS` on the release page.
-- **No automatic updates.** The manager says when a newer Cartouche is out
-  and links its release page; you download and unzip it yourself. It then
-  updates its own loader once Wonderdraft is closed.
+- **Updates on request.** The manager says when a newer Cartouche is out.
+  **Update now** downloads it, replaces Cartouche's files and restarts it;
+  nothing is downloaded or changed until you press it. An update cut off
+  part-way is put back at the next start, or at the next update when the
+  folder needs administrator rights (see INSTALL.txt). The manual way (the
+  release page, unzip, start the new manager) still works. The loader
+  updates itself once Wonderdraft is closed.
 - **Mods are not sandboxed.** They run inside Wonderdraft with full access
   to your computer (see SECURITY.md).
 - **Changes apply at Wonderdraft's next start.** Switching a mod on or off,
@@ -41,8 +45,19 @@ release from that release's acceptance tests.
 
 ## Not tested yet
 
+Cartouche 1.0.0 was tested on Windows 11, from an administrator account,
+with Wonderdraft 1.1.8.2 in `C:\Program Files\Wonderdraft`. The setups
+below have not been tried with the real Wonderdraft. If you use one, it may
+just work; if anything goes wrong, please
+[open an issue](https://github.com/thekannen/cartouche/issues) saying which
+one you have.
+
 - Wonderdraft versions other than 1.1.8.2.
-- Windows 10 (tested on Windows 11).
-- A Windows account without administrator rights.
+- Windows 10.
+- A Windows account without administrator rights. Installing the loader and
+  updating Cartouche in a protected folder will ask for an administrator's
+  password.
 - Wonderdraft installed somewhere other than `C:\Program Files\Wonderdraft`.
-- Paths with non-English characters in the user name or install folder.
+- Folders or a Windows user name with spaces or non-English letters (such
+  as `Ü`). These passed with a stand-in for Wonderdraft (loading mods,
+  installing, removing and updating), but not with Wonderdraft itself.
