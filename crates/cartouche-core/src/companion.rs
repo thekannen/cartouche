@@ -61,9 +61,15 @@ fn check_id(id: &str) -> Result<(), PackageError> {
 }
 
 /// Delete `<id>.new-*` and `<id>.old-*` leftovers from an interrupted install.
-fn clean_stale(root: &Path, id: &str) {
+/// When the folder itself is missing, the newest `.old-*` is put back first;
+/// if that fails, nothing is deleted and the error says so.
+fn clean_stale(
+    root: &Path,
+    id: &str,
+    rename: &impl Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<(), PackageError> {
     let Ok(entries) = fs::read_dir(root) else {
-        return;
+        return Ok(());
     };
     let (new, old) = (format!("{id}.new-"), format!("{id}.old-"));
     let mut olds = Vec::new();
@@ -81,16 +87,21 @@ fn clean_stale(root: &Path, id: &str) {
     // copy as an `.old-*`: put the newest back before deleting anything.
     olds.sort();
     if fs::symlink_metadata(folder(root, id)).is_err() {
-        if let Some((_, newest)) = olds.last() {
-            if fs::rename(newest, folder(root, id)).is_ok() {
-                olds.pop();
-            }
+        if let Some((_, newest)) = olds.pop() {
+            // The only copy: keep every `.old-*` rather than lose it.
+            rename(&newest, &folder(root, id)).map_err(|e| {
+                PackageError::Invalid(format!(
+                    "Cannot restore the program's folder from {} ({e}). Close the program, then try again.",
+                    newest.display()
+                ))
+            })?;
         }
     }
     others.extend(olds.into_iter().map(|(_, path)| path));
     for path in others {
         let _ = fs::remove_dir_all(path);
     }
+    Ok(())
 }
 
 pub fn install(root: &Path, id: &str, zip: impl Read + Seek) -> Result<PathBuf, PackageError> {
@@ -106,7 +117,7 @@ fn install_with(
 ) -> Result<PathBuf, PackageError> {
     check_id(id)?;
     fs::create_dir_all(root)?;
-    clean_stale(root, id);
+    clean_stale(root, id, &rename)?;
     let fresh = root.join(format!("{id}.new-{}", suffix()));
     fs::create_dir(&fresh)?;
     let result = swap_in(root, id, zip, &fresh, &rename);
@@ -307,6 +318,25 @@ mod tests {
         let dir = folder(temp.path(), "hello");
         assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "1");
         assert_eq!(names(temp.path()), vec!["hello"]);
+    }
+
+    #[test]
+    fn failed_recovery_rename_keeps_the_old_copy_and_stops() {
+        let temp = tempfile::tempdir().unwrap();
+        install(temp.path(), "hello", files(&[("a.txt", "1")])).unwrap();
+        fs::rename(
+            folder(temp.path(), "hello"),
+            temp.path().join("hello.old-9"),
+        )
+        .unwrap();
+        let locked = |_: &Path, _: &Path| Err(io::Error::other("in use by another process"));
+        let error = install_with(temp.path(), "hello", files(&[("a.txt", "2")]), locked)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Close the program"), "{error}");
+        let old = temp.path().join("hello.old-9");
+        assert_eq!(fs::read_to_string(old.join("a.txt")).unwrap(), "1");
+        assert_eq!(names(temp.path()), vec!["hello.old-9"]);
     }
 
     #[test]
