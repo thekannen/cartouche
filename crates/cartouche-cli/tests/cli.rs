@@ -573,6 +573,29 @@ fn check_listing_refuses_a_companion_that_is_not_a_zip() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn check_listing_refuses_a_malformed_companion() {
+    let release = release_with_companion(&a_zip(), None);
+    let path = release.path().join("mod.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["companion"]
+        .as_object_mut()
+        .unwrap()
+        .remove("platform");
+    fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let out = check_listing(release.path(), &["x/hello", "--id", "hello"]);
+    assert_eq!(out.status.code(), Some(1));
+    let said = stdout(&out);
+    assert!(
+        said.lines()
+            .any(|l| l.contains("companion") && l.contains("platform")),
+        "{said}"
+    );
+    assert!(!said.contains("companion: sha256:"), "{said}");
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn check_listing_without_companion_prints_no_line() {
     let release = release_dir(&[], DOWNLOAD);
     let out = check_listing(release.path(), &["x/hello", "--id", "hello"]);

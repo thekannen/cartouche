@@ -913,6 +913,39 @@ mod tests {
         assert_eq!(offer_state(&state, &plain), None);
     }
 
+    /// A listed release whose companion is malformed still installs its mod:
+    /// it parses (as `fetch_release` parses it), its target passes, and it
+    /// offers no program.
+    #[test]
+    fn a_malformed_companion_still_installs_the_mod() {
+        let (_temp, state) = companion_state();
+        let hex = "1".repeat(64);
+        cache(&state, Some(&[&hex]), &[]);
+        let good = serde_json::to_string(
+            &companion_release(&hex, COMPANION_PLATFORM)
+                .companion
+                .unwrap(),
+        )
+        .unwrap();
+        let no_platform = good.replace(r#","platform":"windows-x64""#, "");
+        assert_ne!(no_platform, good);
+        let wrong_type = good.replace(&format!(r#""{hex}""#), "5");
+        assert_ne!(wrong_type, good);
+        for companion in [no_platform, wrong_type] {
+            let bytes = format!(
+                r#"{{"id":"hello","name":"Hello","version":"1.2","entry":"main.gd",
+                "supported_wonderdraft":["1.1.8.2"],
+                "download":"https://github.com/x/hello/releases/download/v1.2/hello.zip",
+                "sha256":"{}","companion":{companion}}}"#,
+                "ab".repeat(32)
+            );
+            let release: Release = serde_json::from_slice(bytes.as_bytes()).unwrap();
+            assert_eq!(offer_state(&state, &release), None, "{companion}");
+            let target = listed_target(COMPANION_REPO, "hello", release).unwrap();
+            assert_eq!(target.manifest.unwrap().id, "hello");
+        }
+    }
+
     #[test]
     fn unapproved_companion_is_waiting() {
         let (_temp, state) = companion_state();

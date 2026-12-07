@@ -460,14 +460,51 @@ pub fn check_download(repo: &str, download: &str) -> Result<Url, String> {
 
 /// A release's `mod.json` asset: the mod's manifest plus where its ZIP is
 /// and the ZIP's SHA-256 (spec §6).
+///
+/// A `companion` that is not a valid `Companion` costs the mod nothing: it
+/// parses as `None`, with the reason in `companion_problem`. The listing
+/// checks (`check_release_manifest`) report that reason.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(from = "RawRelease")]
 pub struct Release {
-    #[serde(flatten)]
     pub manifest: Manifest,
     pub download: String,
     pub sha256: Option<String>,
-    #[serde(default)]
     pub companion: Option<Companion>,
+    /// Why `companion` was given but could not be read.
+    pub companion_problem: Option<String>,
+}
+
+/// A `Release` as written, its `companion` not yet read.
+#[derive(Deserialize)]
+struct RawRelease {
+    #[serde(flatten)]
+    manifest: Manifest,
+    download: String,
+    sha256: Option<String>,
+    #[serde(default)]
+    companion: Option<serde_json::Value>,
+}
+
+impl From<RawRelease> for Release {
+    fn from(raw: RawRelease) -> Self {
+        let (companion, companion_problem) =
+            match raw.companion.map(serde_json::from_value::<Companion>) {
+                None => (None, None),
+                Some(Ok(companion)) => (Some(companion), None),
+                Some(Err(e)) => (
+                    None,
+                    Some(format!("The release's companion is not valid: {e}")),
+                ),
+            };
+        Release {
+            manifest: raw.manifest,
+            download: raw.download,
+            sha256: raw.sha256,
+            companion,
+            companion_problem,
+        }
+    }
 }
 
 /// The one platform a companion program is built for.
@@ -665,6 +702,9 @@ pub fn check_release_manifest(
     }
     if let Err(e) = release.sha256_hex() {
         problems.push(e);
+    }
+    if let Some(problem) = &release.companion_problem {
+        problems.push(problem.clone());
     }
     if let Some(companion) = &release.companion {
         if let Err(e) = check_companion(repo, companion) {
@@ -1286,6 +1326,36 @@ mod tests {
         );
         assert!(release.is_some());
         assert_eq!(problems.len(), 1, "{problems:?}");
+    }
+
+    /// A companion missing a field, or of the wrong type, costs the mod
+    /// nothing: the release parses without it, and says why.
+    #[test]
+    fn a_malformed_companion_parses_as_none_with_a_problem() {
+        let mut no_platform = serde_json::to_value(good_companion()).unwrap();
+        no_platform.as_object_mut().unwrap().remove("platform");
+        let mut wrong_type = serde_json::to_value(good_companion()).unwrap();
+        wrong_type["sha256"] = serde_json::json!(5);
+        for bad in [no_platform, wrong_type, serde_json::json!("tool.zip")] {
+            let bytes = release_with_companion(Some(bad.clone()));
+            let release: Release = serde_json::from_slice(&bytes).unwrap();
+            assert!(release.companion.is_none(), "{bad}");
+            assert!(release.companion_problem.is_some(), "{bad}");
+            // The listing check stays strict: it reports the companion.
+            let (release, problems) = check_release_manifest(&bytes, REPO, None);
+            assert!(release.is_some(), "{bad}");
+            assert_eq!(problems.len(), 1, "{bad}: {problems:?}");
+            assert!(problems[0].contains("companion"), "{problems:?}");
+        }
+        // A good one, or none, has no problem.
+        let good = serde_json::to_value(good_companion()).unwrap();
+        for bytes in [
+            release_with_companion(Some(good)),
+            release_with_companion(None),
+        ] {
+            let release: Release = serde_json::from_slice(&bytes).unwrap();
+            assert!(release.companion_problem.is_none());
+        }
     }
 
     #[test]
