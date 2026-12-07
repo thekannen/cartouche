@@ -58,6 +58,14 @@ export function companionSection(offer: CompanionOffer | null): {
   }
 }
 
+/** What an update row says: "program" is the same version with a program
+ * waiting to be asked about, so it shows no version. */
+export function updateText(kind: "newer" | "different" | "program", available?: string): string {
+  if (kind === "program") return "Program available";
+  const text = kind === "newer" ? "Update available" : "Different version available";
+  return available ? `${text}: ${available}` : text;
+}
+
 /** The line to show after an install that carried a companion, if any. */
 export function companionOutcome(result: CompanionResult | null | undefined): { text: string; error: boolean } | null {
   if (!result) return null;

@@ -100,13 +100,9 @@ pub(crate) fn companion_offer(
         return None;
     };
     let companion = release.companion.as_ref()?;
-    let hex = companion.sha256_hex().ok()?;
-    let offer_state = if companion.platform != COMPANION_PLATFORM {
-        OfferState::OtherPlatform
-    } else {
-        core_listing::check_companion(repo, companion).ok()?;
-        offer_state(state, repo, release, &hex)
-    };
+    let manifest = &release.manifest;
+    let (hex, offer_state) =
+        companion_state(state, repo, &manifest.id, &manifest.version, companion)?;
     let offer = CompanionOffer {
         repo: repo.clone(),
         version: release.manifest.version.clone(),
@@ -114,6 +110,25 @@ pub(crate) fn companion_offer(
         state: offer_state,
     };
     Some((companion.clone(), offer))
+}
+
+/// Where the companion of mod `id` at `version`, from `repo`, stands, with
+/// its hash; `None` when it is malformed or points outside `repo`.
+pub(crate) fn companion_state(
+    state: &StateDir,
+    repo: &str,
+    id: &str,
+    version: &str,
+    companion: &Companion,
+) -> Option<(String, OfferState)> {
+    let hex = companion.sha256_hex().ok()?;
+    let offer_state = if companion.platform != COMPANION_PLATFORM {
+        OfferState::OtherPlatform
+    } else {
+        core_listing::check_companion(repo, companion).ok()?;
+        offer_state(state, repo, id, version, &hex)
+    };
+    Some((hex, offer_state))
 }
 
 /// What the cached list says of a companion: blocked (by its hash, or its
@@ -156,10 +171,9 @@ pub(crate) fn list_verdict(
     }
 }
 
-fn offer_state(state: &StateDir, repo: &str, release: &Release, hex: &str) -> OfferState {
+fn offer_state(state: &StateDir, repo: &str, id: &str, version: &str, hex: &str) -> OfferState {
     let key = core_listing::hash_key(hex);
-    let id = &release.manifest.id;
-    let verdict = list_verdict(state, repo, id, &release.manifest.version, hex);
+    let verdict = list_verdict(state, repo, id, version, hex);
     if matches!(verdict, ListVerdict::Blocked(_)) {
         return OfferState::Blocked;
     }
@@ -523,6 +537,10 @@ pub struct ReleaseInfo {
     pub supported_wonderdraft: Vec<String>,
     /// The release's `mod.json` `docs` page, if it names one.
     pub docs: Option<String>,
+    /// The program the release offers, for the update check; the window
+    /// never sees it.
+    #[serde(skip)]
+    pub companion: Option<Companion>,
 }
 
 impl From<Release> for ReleaseInfo {
@@ -531,6 +549,7 @@ impl From<Release> for ReleaseInfo {
             version: release.manifest.version,
             supported_wonderdraft: release.manifest.supported_wonderdraft,
             docs: release.manifest.docs,
+            companion: release.companion,
         }
     }
 }

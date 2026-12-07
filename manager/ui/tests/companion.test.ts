@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { companionSection, companionOutcome, COMPANION_CHECKBOX } from "../src/companion.ts";
+import { companionSection, companionOutcome, COMPANION_CHECKBOX, updateText } from "../src/companion.ts";
 
 const offer = (state: string) => ({ repo: "someone/prog", version: "1.2.0", sha256: "ab".repeat(32), state });
 
@@ -49,6 +49,14 @@ test("waiting, blocked, other platform: a line, no box", () => {
 
 test("current: nothing to say", () => {
   assert.deepEqual(companionSection(offer("current") as never), { lines: [], checkbox: null });
+});
+
+test("an update row: a program available keeps the mod's version out", () => {
+  assert.equal(updateText("newer"), "Update available");
+  assert.equal(updateText("newer", "1.2"), "Update available: 1.2");
+  assert.equal(updateText("different", "1.2-beta"), "Different version available: 1.2-beta");
+  assert.equal(updateText("program"), "Program available");
+  assert.equal(updateText("program", "1.1"), "Program available");
 });
 
 test("the checkbox label", () => {

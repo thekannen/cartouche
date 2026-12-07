@@ -1083,15 +1083,19 @@ pub struct UpdateInfo {
     pub id: String,
     pub installed: String,
     pub available: String,
-    /// `newer` (dotted numbers, higher) | `different` (not comparable).
+    /// `newer` (dotted numbers, higher) | `different` (not comparable) |
+    /// `program` (the same version, whose program the list has approved
+    /// and the owner neither has nor declined).
     pub kind: String,
 }
 
-/// The update check's input: the candidates and the cached blocklist.
+/// The update check's input: the candidates, the cached blocklist, and the
+/// state folder the program offers are read from.
 #[derive(Debug, Clone)]
 pub struct Candidates {
     mods: Vec<Candidate>,
     blocklist: Option<core_listing::Blocklist>,
+    state: StateDir,
 }
 
 /// Every installed mod with a recorded source that has a release manifest
@@ -1126,18 +1130,26 @@ pub fn update_candidates(ctx: &Ctx) -> Result<Candidates, String> {
     Ok(Candidates {
         mods,
         blocklist: core_listing::load_cache(&ctx.state).and_then(|c| c.blocklist),
+        state: ctx.state.clone(),
     })
 }
 
 /// The updates on offer: only a newer or a different (not comparable)
 /// version, never a downgrade, and never a version the blocklist blocks (a
 /// `"*"` block offers nothing). A source that can't be read offers nothing.
-/// Reads the network: call it without the context held.
+/// The same version is offered when its program is waiting to be asked
+/// about (`program_available`). Reads the network: call it without the
+/// context held.
 pub fn offers(candidates: Candidates, latest: &FetchLatest) -> Vec<UpdateInfo> {
-    let Candidates { mods, blocklist } = candidates;
+    let Candidates {
+        mods,
+        blocklist,
+        state,
+    } = candidates;
     mods.into_iter()
         .filter_map(|c| {
-            let available = latest(&c.source).ok()?.version;
+            let release = latest(&c.source).ok()?;
+            let available = release.version.clone();
             if blocklist.as_ref().is_some_and(|list| {
                 // A release not yet downloaded has no files to match.
                 core_listing::blocked_by(list, &c.id, Some(&c.source), &available, None).is_some()
@@ -1147,6 +1159,7 @@ pub fn offers(candidates: Candidates, latest: &FetchLatest) -> Vec<UpdateInfo> {
             let kind = match core_listing::compare_versions(&c.installed, &available) {
                 Newer::Yes => "newer",
                 Newer::Different => "different",
+                Newer::No if program_available(&state, &c, &release) => "program",
                 Newer::No => return None,
             };
             Some(UpdateInfo {
@@ -1157,6 +1170,27 @@ pub fn offers(candidates: Candidates, latest: &FetchLatest) -> Vec<UpdateInfo> {
             })
         })
         .collect()
+}
+
+/// Whether a listed mod's latest release is its installed version and has
+/// a program the owner would be asked about now (`Offer`, `Changed`): one
+/// approved after the mod was installed, or a new build. A declined or
+/// installed one stays quiet.
+fn program_available(state: &StateDir, c: &Candidate, release: &ReleaseInfo) -> bool {
+    let ModSource::Listed { repo } = &c.source else {
+        return false;
+    };
+    let Some(companion) = &release.companion else {
+        return false;
+    };
+    let same = core_listing::compare_versions(&release.version, &c.installed) == Newer::No;
+    same && matches!(
+        packages::companion_state(state, repo, &c.id, &release.version, companion),
+        Some((
+            _,
+            packages::OfferState::Offer | packages::OfferState::Changed
+        ))
+    )
 }
 
 /// What `prepare_mod` stages for an update: the mod's recorded source.
@@ -2550,6 +2584,7 @@ mod tests {
                 version: seen.lock().unwrap().clone(),
                 supported_wonderdraft: vec!["1.1.8.2".into()],
                 docs: None,
+                companion: None,
             })
         });
         let offer = |kind: &str, version: &str| UpdateInfo {
@@ -2574,6 +2609,73 @@ mod tests {
         assert_eq!(check_updates(&c).unwrap(), vec![]);
     }
 
+    /// An installed listed mod whose latest release (the same version) has
+    /// a program the list approved after the mod was installed is offered as
+    /// an update, unless that program was declined or is installed.
+    #[test]
+    fn check_updates_offers_a_program_approved_later() {
+        let w = world();
+        let mut c = ctx(&w);
+        add_mod_version(&w, "hello", "1.1");
+        let mut settings = load(&c).unwrap();
+        settings.sources.insert("hello".into(), listed("x/hello"));
+        settings.save(&c.state).unwrap();
+        let hex = "4".repeat(64);
+        let version = Arc::new(Mutex::new("1.1".to_string()));
+        let seen = version.clone();
+        let program = cartouche_core::listing::Companion {
+            download: "https://github.com/x/hello/releases/download/v1.1/tool.zip".into(),
+            sha256: hex.clone(),
+            platform: cartouche_core::listing::COMPANION_PLATFORM.into(),
+        };
+        c.latest = Arc::new(move |_: &ModSource| {
+            Ok(ReleaseInfo {
+                version: seen.lock().unwrap().clone(),
+                supported_wonderdraft: vec!["1.1.8.2".into()],
+                docs: None,
+                companion: Some(program.clone()),
+            })
+        });
+        let offer = |kind: &str, available: &str| UpdateInfo {
+            id: "hello".into(),
+            installed: "1.1".into(),
+            available: available.into(),
+            kind: kind.into(),
+        };
+        // Waiting for the list's check: nothing yet.
+        list_cache(&c, None, "");
+        assert_eq!(check_updates(&c).unwrap(), vec![]);
+        // Approved later: offered.
+        approve(&c, &hex);
+        assert_eq!(check_updates(&c).unwrap(), vec![offer("program", "1.1")]);
+        // A newer version stays a plain update.
+        *version.lock().unwrap() = "1.2".into();
+        assert_eq!(check_updates(&c).unwrap(), vec![offer("newer", "1.2")]);
+        *version.lock().unwrap() = "1.1".into();
+        // Declined: quiet.
+        let mut settings = load(&c).unwrap();
+        settings
+            .companion_declined
+            .insert("hello".into(), format!("sha256:{hex}"));
+        settings.save(&c.state).unwrap();
+        assert_eq!(check_updates(&c).unwrap(), vec![]);
+        // Installed: quiet.
+        settings.companion_declined.clear();
+        settings.companions.insert(
+            "hello".into(),
+            cartouche_core::settings::InstalledCompanion {
+                version: "1.1".into(),
+                sha256: format!("sha256:{hex}"),
+            },
+        );
+        settings.save(&c.state).unwrap();
+        assert_eq!(check_updates(&c).unwrap(), vec![]);
+        // Another program than the installed one, approved: offered again.
+        settings.companions.get_mut("hello").unwrap().sha256 = format!("sha256:{}", "5".repeat(64));
+        settings.save(&c.state).unwrap();
+        assert_eq!(check_updates(&c).unwrap(), vec![offer("program", "1.1")]);
+    }
+
     #[test]
     fn blocked_mod_switched_off_and_cannot_enable() {
         let w = world();
@@ -2594,6 +2696,7 @@ mod tests {
                 version: "9.0".into(),
                 supported_wonderdraft: vec![],
                 docs: None,
+                companion: None,
             })
         });
         assert_eq!(check_updates(&c).unwrap().len(), 1);
@@ -2643,6 +2746,7 @@ mod tests {
                 version: seen.lock().unwrap().clone(),
                 supported_wonderdraft: vec!["1.1.8.2".into()],
                 docs: None,
+                companion: None,
             })
         });
         // Only 1.0 is blocked: the blocked row still gets the next version.
@@ -3232,6 +3336,7 @@ mod tests {
                 version: "2.0".into(),
                 supported_wonderdraft: vec!["1.1.8.2".into()],
                 docs: None,
+                companion: None,
             })
         };
         let details = browse_details(latest, "y/b").unwrap();

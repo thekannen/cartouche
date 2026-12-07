@@ -12,7 +12,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { bindDeveloperView } from "./developer";
 import { bindBrowse, bindTerms, hostOf, type BrowseEntry } from "./browse";
-import { companionOutcome, companionSection, COMPANION_CHECKBOX, type CompanionOffer, type CompanionResult } from "./companion";
+import {
+  companionOutcome,
+  companionSection,
+  COMPANION_CHECKBOX,
+  updateText,
+  type CompanionOffer,
+  type CompanionResult,
+} from "./companion";
 import { setupStep, showSetup } from "./setup";
 import pkg from "../package.json";
 
@@ -68,7 +75,7 @@ interface UpdateInfo {
   id: string;
   installed: string;
   available: string;
-  kind: "newer" | "different";
+  kind: "newer" | "different" | "program";
 }
 
 interface LastRun {
@@ -333,7 +340,9 @@ function installListed(entry: BrowseEntry): void {
 }
 
 function updateMod(row: Row): void {
-  openInstall(`Update ${row.name}`, () => invoke<PackagePreview>("prepare_update", { id: row.id }), true);
+  // The same version, offered for its program: say so in the title.
+  const title = updateFor(row)?.kind === "program" ? `${row.name}: program available` : `Update ${row.name}`;
+  openInstall(title, () => invoke<PackagePreview>("prepare_update", { id: row.id }), true);
 }
 
 $("add-mod").addEventListener("click", () => openInstall("Install Mod"));
@@ -590,10 +599,6 @@ function updateFor(row: Row): UpdateInfo | null {
   return offer && offer.installed === row.version ? offer : null;
 }
 
-function updateText(offer: UpdateInfo): string {
-  return offer.kind === "newer" ? "Update available" : "Different version available";
-}
-
 function drawRows(o: Overview): void {
   const list = $("rows");
   list.replaceChildren();
@@ -619,7 +624,7 @@ function drawRows(o: Overview): void {
 
     const meta = el("div", { className: "row-meta" }, el("span", { className: "mono muted", textContent: row.version ?? "–" }));
     const offer = updateFor(row);
-    if (offer) meta.append(el("span", { className: "chip status update", textContent: updateText(offer) }));
+    if (offer) meta.append(el("span", { className: "chip status update", textContent: updateText(offer.kind) }));
 
     const item = el(
       "div",
@@ -694,7 +699,7 @@ function drawDetails(o: Overview, row: Row | null): void {
   const offer = updateFor(row);
   if (offer) {
     pane.append(
-      el("span", { className: "chip status update", textContent: `${updateText(offer)}: ${offer.available}` }),
+      el("span", { className: "chip status update", textContent: updateText(offer.kind, offer.available) }),
       button("Update", () => updateMod(row)),
     );
   }

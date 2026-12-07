@@ -12,6 +12,11 @@ offers it only when the list has approved that exact file.
 - The installed mod's details have a **Program folder** button.
 - If the program changes in a new release, Cartouche asks again. If you
   decline, it remembers that until the program changes.
+- A program the list approves after you installed its mod shows in the
+  update check as **Program available**; Update asks about it. A declined
+  one stays quiet.
+- A release whose `companion` is malformed still installs its mod, without
+  a program.
 - Removing the mod removes its program. So does blocking the mod, or the
   program's hash in `blocked.json`; Cartouche tells you, because anything
   set up to start the program will then fail. If the program is running, its

@@ -99,7 +99,9 @@ to Wonderdraft. Add a `companion` object to the release `mod.json`:
 - Cartouche asks the user first, checks the hash and unpacks the ZIP into a
   folder of its own. It never starts the program, and your mod must not
   start it either.
-- A new release with a different companion is asked about again.
+- A new release with a different companion is asked about again. A
+  companion the list approves after users installed your mod shows in
+  their update check as **Program available**.
 
 The list's [RULES.md](https://github.com/thekannen/cartouche-mods/blob/main/RULES.md)
 sets the rest: open source, no self-updating, and disclosure of anything

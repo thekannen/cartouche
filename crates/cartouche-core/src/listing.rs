@@ -512,7 +512,7 @@ pub const COMPANION_PLATFORM: &str = "windows-x64";
 
 /// A program a release may offer alongside its mod: where its ZIP is, the
 /// ZIP's SHA-256, and the platform it runs on.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Companion {
     pub download: String,
     pub sha256: String,

@@ -60,6 +60,10 @@ list's [RULES.md](https://github.com/thekannen/cartouche-mods/blob/main/RULES.md
 says what a companion must be, and you upload the file to VirusTotal before
 submitting. See [Sharing your mod](../../getting-started/sharing.md).
 
+A `companion` with a field missing or of the wrong type does not stop the mod
+installing: Cartouche offers no program with it, and `cartouche
+check-listing` reports what is wrong.
+
 ## Errors
 
 | Error | Cause |
