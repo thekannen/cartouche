@@ -14,7 +14,9 @@ offers it only when the list has approved that exact file.
   decline, it remembers that until the program changes.
 - Removing the mod removes its program. So does blocking the mod, or the
   program's hash in `blocked.json`; Cartouche tells you, because anything
-  set up to start the program will then fail.
+  set up to start the program will then fail. If the program is running, its
+  folder stays whole and Cartouche says "Close the program, then try again";
+  it tries again each time the window refreshes.
 - `cartouche check-listing` checks a release's companion and prints
   `companion: sha256:<hex> <url>`.
 - Cartouche now also reads the list's `companions.json` (see PRIVACY.md).

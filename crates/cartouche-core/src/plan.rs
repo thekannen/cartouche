@@ -286,20 +286,40 @@ pub struct BlockedCompanion {
     pub reason: String,
 }
 
+/// What `remove_blocked_companions` did: the companions removed (their
+/// records dropped), and those it could not remove, with why (still
+/// recorded, so the next overview tries again).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct BlockedRemoval {
+    pub removed: Vec<BlockedCompanion>,
+    /// Mod id and the error.
+    pub failed: Vec<(String, String)>,
+}
+
 /// Removes every companion the cached blocklist blocks: by its recorded
 /// hash, or because its mod is blocked by name (the mod's source and
 /// installed version, as `blocked_by`). Deletes the folder under `root` and
-/// the settings record; saves nothing. A companion that cannot be removed
-/// is an error and stays recorded.
+/// the settings record; saves nothing. One that cannot be removed stays
+/// recorded and does not stop the others.
 pub fn remove_blocked_companions(
     state: &StateDir,
     settings: &mut Settings,
     root: &Path,
-) -> std::io::Result<Vec<BlockedCompanion>> {
+) -> BlockedRemoval {
+    remove_blocked_companions_with(state, settings, root, crate::companion::remove)
+}
+
+/// `remove_blocked_companions` with the folder removal injected.
+fn remove_blocked_companions_with(
+    state: &StateDir,
+    settings: &mut Settings,
+    root: &Path,
+    remove: impl Fn(&Path, &str) -> std::io::Result<bool>,
+) -> BlockedRemoval {
+    let mut done = BlockedRemoval::default();
     let Some(list) = listing::load_cache(state).and_then(|c| c.blocklist) else {
-        return Ok(Vec::new());
+        return done;
     };
-    let mut gone = Vec::new();
     for (id, companion) in settings.companions.clone() {
         let dir = state.mods().join(&id);
         let version = manifest::load(&dir).ok().map(|m| m.version);
@@ -313,11 +333,15 @@ pub fn remove_blocked_companions(
         });
         let Some(entry) = entry else { continue };
         let reason = entry.reason.clone();
-        crate::companion::remove(root, &id)?;
-        settings.companions.remove(&id);
-        gone.push(BlockedCompanion { id, reason });
+        match remove(root, &id) {
+            Ok(_) => {
+                settings.companions.remove(&id);
+                done.removed.push(BlockedCompanion { id, reason });
+            }
+            Err(e) => done.failed.push((id, e.to_string())),
+        }
     }
-    Ok(gone)
+    done
 }
 
 /// Refuses a mod the community list blocks at its installed version.
@@ -612,7 +636,7 @@ mod tests {
         let root = t.path().join("companions");
         add_companion(&mut settings, &root, "some-mod", &format!("sha256:{HEX}"));
         cache_blocking_files(&state, "other-id", &[format!("sha256:{HEX}")]);
-        let gone = remove_blocked_companions(&state, &mut settings, &root).unwrap();
+        let gone = remove_blocked_companions(&state, &mut settings, &root).removed;
         assert_eq!(
             gone,
             [BlockedCompanion {
@@ -632,11 +656,42 @@ mod tests {
         from_github(&mut settings, "bad-mod");
         add_companion(&mut settings, &root, "bad-mod", &format!("sha256:{HEX}"));
         cache_blocking(&state, "bad-mod");
-        let gone = remove_blocked_companions(&state, &mut settings, &root).unwrap();
+        let gone = remove_blocked_companions(&state, &mut settings, &root).removed;
         assert_eq!(gone.len(), 1);
         assert_eq!(gone[0].id, "bad-mod");
         assert!(settings.companions.is_empty());
         assert!(!root.join("bad-mod").exists());
+    }
+
+    #[test]
+    fn a_failed_removal_does_not_stop_the_others() {
+        let (t, state, mut settings) = setup(None, &[]);
+        let root = t.path().join("companions");
+        add_companion(&mut settings, &root, "a-mod", &format!("sha256:{HEX}"));
+        add_companion(&mut settings, &root, "b-mod", &format!("sha256:{HEX}"));
+        cache_blocking_files(&state, "other-id", &[format!("sha256:{HEX}")]);
+        let first_fails = |root: &Path, id: &str| {
+            if id == "a-mod" {
+                Err(std::io::Error::other("in use"))
+            } else {
+                crate::companion::remove(root, id)
+            }
+        };
+        let done = remove_blocked_companions_with(&state, &mut settings, &root, first_fails);
+        assert_eq!(
+            done.removed,
+            [BlockedCompanion {
+                id: "b-mod".into(),
+                reason: "Sent map files away.".into()
+            }]
+        );
+        assert_eq!(done.failed.len(), 1);
+        assert_eq!(done.failed[0].0, "a-mod");
+        assert!(done.failed[0].1.contains("in use"), "{:?}", done.failed);
+        assert!(!root.join("b-mod").exists());
+        assert!(root.join("a-mod").is_dir());
+        let left: Vec<_> = settings.companions.keys().collect();
+        assert_eq!(left, ["a-mod"]);
     }
 
     #[test]
@@ -647,13 +702,15 @@ mod tests {
         from_github(&mut settings, "good-mod");
         add_companion(&mut settings, &root, "good-mod", &format!("sha256:{HEX}"));
         // No cache at all, then a block on something else.
-        assert!(remove_blocked_companions(&state, &mut settings, &root)
-            .unwrap()
-            .is_empty());
+        assert_eq!(
+            remove_blocked_companions(&state, &mut settings, &root),
+            BlockedRemoval::default()
+        );
         cache_blocking(&state, "bad-mod");
-        assert!(remove_blocked_companions(&state, &mut settings, &root)
-            .unwrap()
-            .is_empty());
+        assert_eq!(
+            remove_blocked_companions(&state, &mut settings, &root),
+            BlockedRemoval::default()
+        );
         assert_eq!(settings.companions.len(), 1);
         assert!(root.join("good-mod").join("tool.exe").is_file());
     }

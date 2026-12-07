@@ -415,41 +415,63 @@ fn switch_off_blocked(ctx: &Ctx, settings: &mut Settings) -> bool {
     *settings != before
 }
 
-/// Removes every companion program the cached blocklist blocks
-/// (`plan::remove_blocked_companions`). Returns the notices to show: one per
-/// companion removed, or one if the removal failed.
-fn remove_blocked_companions(ctx: &Ctx, settings: &mut Settings) -> Vec<String> {
+/// Looks after the recorded companion programs on every overview: removes
+/// those the cached blocklist blocks (`plan::remove_blocked_companions`),
+/// removes those whose mod is gone (a removal that failed earlier, tried
+/// again), and puts back a folder an interrupted install left aside. Saves
+/// the records it dropped. Returns the notices to show.
+fn tend_companions(ctx: &Ctx, settings: &mut Settings) -> Vec<String> {
     let Some(root) = &ctx.companion_root else {
         return Vec::new();
     };
-    let before = settings.clone();
-    let gone = match plan::remove_blocked_companions(&ctx.state, settings, root) {
-        Ok(gone) => gone,
-        Err(e) => {
-            *settings = before;
-            return vec![format!(
-                "Could not remove a program the community list blocked: {e}"
-            )];
-        }
+    let name_of = |id: &str| {
+        cartouche_core::manifest::load(&ctx.state.mods().join(id))
+            .map_or_else(|_| id.to_string(), |m| m.name)
     };
-    if gone.is_empty() {
-        return Vec::new();
-    }
-    let mut notices: Vec<String> = gone
+    let blocked = plan::remove_blocked_companions(&ctx.state, settings, root);
+    let mut changed = !blocked.removed.is_empty();
+    let mut notices: Vec<String> = blocked
+        .removed
         .iter()
         .map(|c| {
-            let name = cartouche_core::manifest::load(&ctx.state.mods().join(&c.id))
-                .map_or_else(|_| c.id.clone(), |m| m.name);
             format!(
-                "{name}'s program was removed: {}. Anything set up to start it, such as a shortcut or another app's settings, will now fail.",
+                "{}'s program was removed: {}. Anything set up to start it, such as a shortcut or another app's settings, will now fail.",
+                name_of(&c.id),
                 c.reason
             )
         })
         .collect();
-    if let Err(e) = settings.save(&ctx.state) {
-        notices.push(format!(
-            "Could not save the removal of a blocked program: {e}"
-        ));
+    notices.extend(blocked.failed.iter().map(|(id, e)| {
+        format!(
+            "Could not remove {}'s program, which the community list blocked: {e}",
+            name_of(id)
+        )
+    }));
+    let failed: Vec<&String> = blocked.failed.iter().map(|(id, _)| id).collect();
+    for id in settings.companions.keys().cloned().collect::<Vec<_>>() {
+        if failed.contains(&&id) {
+            continue;
+        }
+        if ctx.state.mods().join(&id).is_dir() {
+            if let Err(e) = cartouche_core::companion::recover(root, &id) {
+                notices.push(format!("{}'s program folder: {e}", name_of(&id)));
+            }
+            continue;
+        }
+        match cartouche_core::companion::remove(root, &id) {
+            Ok(_) => {
+                settings.companions.remove(&id);
+                changed = true;
+            }
+            Err(e) => notices.push(format!(
+                "The program of {id}, whose mod was removed, stays: {e}"
+            )),
+        }
+    }
+    if changed {
+        if let Err(e) = settings.save(&ctx.state) {
+            notices.push(format!("Could not save the removal of a program: {e}"));
+        }
     }
     notices
 }
@@ -524,7 +546,7 @@ pub fn overview(ctx: &Ctx) -> Answer {
             );
         }
     }
-    for said in remove_blocked_companions(ctx, &mut settings) {
+    for said in tend_companions(ctx, &mut settings) {
         notice = join_notice(notice, said);
     }
     if let Some(fp) = &fp {
@@ -1199,26 +1221,14 @@ pub fn remove_mod(ctx: &Ctx, id: &str, with_data: bool) -> Answer {
     Ok(with_notice(overview, notice))
 }
 
-/// Deletes a removed mod's companion folder and forgets it and any decline.
-/// Says why when the folder could not be deleted (its record then stays).
+/// Forgets a removed mod's companion decline. Its folder and record go in
+/// the overview that follows (`tend_companions`), which says so if the
+/// folder could not be deleted. Says why when there is no folder for
+/// programs at all (the record then stays).
 fn remove_companion(ctx: &Ctx, settings: &mut Settings, id: &str) -> Option<String> {
     settings.companion_declined.remove(id);
-    let Some(root) = &ctx.companion_root else {
-        return settings
-            .companions
-            .contains_key(id)
-            .then(|| "Cartouche has no folder to keep programs in.".to_string());
-    };
-    match cartouche_core::companion::remove(root, id) {
-        Ok(_) => {
-            settings.companions.remove(id);
-            None
-        }
-        Err(e) => Some(format!(
-            "{e}. Its folder is {}.",
-            cartouche_core::companion::folder(root, id).display()
-        )),
-    }
+    (ctx.companion_root.is_none() && settings.companions.contains_key(id))
+        .then(|| "Cartouche has no folder to keep programs in.".to_string())
 }
 
 /// The executable to store for `target`: `CARTOUCHE_EXE` wins (as `--exe`),
@@ -2840,6 +2850,54 @@ mod tests {
             "{:?}",
             o.notice
         );
+    }
+
+    /// Records a companion for `id` with a folder holding `tool.exe`.
+    fn record_companion(c: &Ctx, id: &str) -> PathBuf {
+        let folder = cartouche_core::companion::folder(c.companion_root.as_ref().unwrap(), id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("tool.exe"), "x").unwrap();
+        let mut settings = load(c).unwrap();
+        settings.companions.insert(
+            id.into(),
+            cartouche_core::settings::InstalledCompanion {
+                version: "1.0".into(),
+                sha256: format!("sha256:{}", "3".repeat(64)),
+            },
+        );
+        settings.save(&c.state).unwrap();
+        folder
+    }
+
+    #[test]
+    fn an_orphan_companion_record_is_cleaned_on_overview() {
+        let w = world();
+        let c = ctx(&w);
+        add_mod(&w, "kept", "1.1.8.2");
+        let kept = record_companion(&c, "kept");
+        // Its mod went, but its folder could not be removed then.
+        let orphan = record_companion(&c, "gone");
+        overview(&c).unwrap();
+        assert!(!orphan.exists());
+        let settings = load(&c).unwrap();
+        let left: Vec<_> = settings.companions.keys().collect();
+        assert_eq!(left, ["kept"]);
+        assert!(kept.join("tool.exe").is_file());
+    }
+
+    #[test]
+    fn overview_restores_a_crash_left_program_folder() {
+        let w = world();
+        let c = ctx(&w);
+        add_mod(&w, "hello", "1.1.8.2");
+        let folder = record_companion(&c, "hello");
+        let crashed = folder.with_file_name("hello.old-1");
+        fs::rename(&folder, &crashed).unwrap();
+        overview(&c).unwrap();
+        assert!(folder.join("tool.exe").is_file());
+        assert!(!crashed.exists());
+        assert!(load(&c).unwrap().companions.contains_key("hello"));
+        open_companion_folder(&c, "hello").unwrap();
     }
 
     #[test]

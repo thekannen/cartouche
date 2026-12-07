@@ -60,7 +60,8 @@ fn check_id(id: &str) -> Result<(), PackageError> {
     }
 }
 
-/// Delete `<id>.new-*` and `<id>.old-*` leftovers from an interrupted install.
+/// Delete `<id>.new-*`, `<id>.old-*` and `<id>.del-*` leftovers of an
+/// interrupted install or removal.
 /// When the folder itself is missing, the newest `.old-*` is put back first;
 /// if that fails, nothing is deleted and the error says so.
 fn clean_stale(
@@ -71,7 +72,11 @@ fn clean_stale(
     let Ok(entries) = fs::read_dir(root) else {
         return Ok(());
     };
-    let (new, old) = (format!("{id}.new-"), format!("{id}.old-"));
+    let (new, old, del) = (
+        format!("{id}.new-"),
+        format!("{id}.old-"),
+        format!("{id}.del-"),
+    );
     let mut olds = Vec::new();
     let mut others = Vec::new();
     for entry in entries.flatten() {
@@ -79,7 +84,7 @@ fn clean_stale(
         if name.starts_with(&old) {
             let modified = entry.metadata().and_then(|m| m.modified()).ok();
             olds.push((modified, entry.path()));
-        } else if name.starts_with(&new) {
+        } else if name.starts_with(&new) || name.starts_with(&del) {
             others.push(entry.path());
         }
     }
@@ -168,18 +173,68 @@ fn swap_in(
     Ok(target)
 }
 
+/// Puts back a folder an interrupted install left as `<id>.old-*`, and
+/// deletes the other leftovers (`clean_stale`), so the folder opens again.
+pub fn recover(root: &Path, id: &str) -> Result<(), PackageError> {
+    check_id(id)?;
+    clean_stale(root, id, &|from: &Path, to: &Path| fs::rename(from, to))
+}
+
 /// Delete the companion's folder. `Ok(false)` if there was none.
 pub fn remove(root: &Path, id: &str) -> io::Result<bool> {
+    remove_with(root, id, |from, to| fs::rename(from, to))
+}
+
+/// `remove` with the rename injected. The folder is first renamed aside
+/// whole (on Windows that fails while a file in it is in use, so nothing is
+/// half-deleted), then deleted; a failure there leaves only a leftover that
+/// `clean_stale` deletes later.
+fn remove_with(
+    root: &Path,
+    id: &str,
+    rename: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<bool> {
     if check_id(id).is_err() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Not a valid companion id.",
         ));
     }
-    match fs::remove_dir_all(folder(root, id)) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
+    let target = folder(root, id);
+    let existed = match fs::symlink_metadata(&target) {
+        Ok(_) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    if existed {
+        // `.del-`, never `.old-`: a removed folder must not be put back.
+        let gone = root.join(format!("{id}.del-{}", suffix()));
+        rename(&target, &gone).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "Cannot remove the program's folder {} ({e}). Close the program, then try again.",
+                    target.display()
+                ),
+            )
+        })?;
+        let _ = fs::remove_dir_all(&gone);
+    }
+    delete_leftovers(root, id);
+    Ok(existed)
+}
+
+/// Deletes every `<id>.new-*`, `<id>.old-*` and `<id>.del-*`, best effort.
+fn delete_leftovers(root: &Path, id: &str) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    let prefixes = [".new-", ".old-", ".del-"].map(|kind| format!("{id}{kind}"));
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if prefixes.iter().any(|p| name.starts_with(p.as_str())) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
     }
 }
 
@@ -293,7 +348,7 @@ mod tests {
     #[test]
     fn stale_temp_folders_are_cleaned() {
         let temp = tempfile::tempdir().unwrap();
-        for stale in ["hello.new-1", "hello.old-2"] {
+        for stale in ["hello.new-1", "hello.old-2", "hello.del-3"] {
             fs::create_dir_all(temp.path().join(stale)).unwrap();
             fs::write(temp.path().join(stale).join("x"), "x").unwrap();
         }
@@ -364,6 +419,59 @@ mod tests {
         assert!(remove(temp.path(), "hello").unwrap());
         assert!(!folder(temp.path(), "hello").exists());
         assert!(!remove(temp.path(), "hello").unwrap());
+    }
+
+    #[test]
+    fn remove_with_a_failed_rename_keeps_the_folder_whole() {
+        let temp = tempfile::tempdir().unwrap();
+        install(
+            temp.path(),
+            "hello",
+            files(&[("a.txt", "1"), ("b.txt", "2")]),
+        )
+        .unwrap();
+        let locked = |_: &Path, _: &Path| Err(io::Error::other("in use by another process"));
+        let error = remove_with(temp.path(), "hello", locked)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.ends_with("Close the program, then try again."),
+            "{error}"
+        );
+        let dir = folder(temp.path(), "hello");
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "1");
+        assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "2");
+        assert_eq!(names(temp.path()), vec!["hello"]);
+    }
+
+    #[test]
+    fn remove_leaves_nothing_of_the_id_behind() {
+        let temp = tempfile::tempdir().unwrap();
+        install(temp.path(), "hello", files(&[("a.txt", "1")])).unwrap();
+        for stale in ["hello.new-1", "hello.old-2"] {
+            fs::create_dir(temp.path().join(stale)).unwrap();
+        }
+        fs::create_dir(temp.path().join("other")).unwrap();
+        assert!(remove(temp.path(), "hello").unwrap());
+        assert_eq!(names(temp.path()), vec!["other"]);
+    }
+
+    #[test]
+    fn recover_puts_a_crash_left_folder_back() {
+        let temp = tempfile::tempdir().unwrap();
+        install(temp.path(), "hello", files(&[("a.txt", "1")])).unwrap();
+        fs::rename(
+            folder(temp.path(), "hello"),
+            temp.path().join("hello.old-9"),
+        )
+        .unwrap();
+        recover(temp.path(), "hello").unwrap();
+        let dir = folder(temp.path(), "hello");
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "1");
+        assert_eq!(names(temp.path()), vec!["hello"]);
+        // Nothing to recover, or no folder for programs yet: fine.
+        recover(temp.path(), "hello").unwrap();
+        recover(&temp.path().join("missing"), "hello").unwrap();
     }
 
     // One test touches the environment, so nothing races it.
