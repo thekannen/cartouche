@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2026-12-06
 
 A mod installed from the community list may come with a companion program: a
 separate program the mod's author publishes in the same release. Cartouche
