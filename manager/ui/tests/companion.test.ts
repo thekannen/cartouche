@@ -25,9 +25,9 @@ test("changed: says it changed, then asks", () => {
   });
 });
 
-test("declined: unticked but tickable", () => {
+test("declined: unticked, with the same question shown before it can be ticked", () => {
   assert.deepEqual(companionSection(offer("declined") as never), {
-    lines: ["You declined its program."],
+    lines: ["You declined its program.", ASK],
     checkbox: { checked: false },
   });
 });

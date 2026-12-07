@@ -3,6 +3,7 @@ pub(crate) use cartouche_core::net::{
     copy_capped, http_client, https_url, response, TOTAL_DOWNLOAD_TIME,
 };
 use cartouche_core::{
+    companion::MAX_COMPANION_BYTES,
     listing::{self as core_listing, Companion, ModSource, COMPANION_PLATFORM},
     manifest::Manifest,
     net::check_digest,
@@ -200,9 +201,6 @@ fn offer_state(state: &StateDir, repo: &str, id: &str, version: &str, hex: &str)
         OfferState::Offer
     }
 }
-
-/// The most a companion download may be.
-pub const MAX_COMPANION_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A companion to download once its mod is installed.
 #[derive(Debug, Clone)]

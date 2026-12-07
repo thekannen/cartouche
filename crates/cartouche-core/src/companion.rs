@@ -26,6 +26,11 @@ pub fn companion_root() -> Result<PathBuf, String> {
         .ok_or_else(|| "Cannot find a folder for companions: no usable environment.".to_string())
 }
 
+/// The most a companion's ZIP may be: the most a ZIP may expand to
+/// (`package::MAX_ARCHIVE_BYTES`, 128 MiB), so nothing larger is fetched
+/// only to be refused.
+pub const MAX_COMPANION_BYTES: u64 = package::MAX_ARCHIVE_BYTES;
+
 pub fn folder(root: &Path, id: &str) -> PathBuf {
     root.join(id)
 }
@@ -472,6 +477,13 @@ mod tests {
         // Nothing to recover, or no folder for programs yet: fine.
         recover(temp.path(), "hello").unwrap();
         recover(&temp.path().join("missing"), "hello").unwrap();
+    }
+
+    /// A download no bigger than what may be unpacked from it.
+    #[test]
+    fn the_download_cap_is_the_extraction_cap() {
+        assert_eq!(MAX_COMPANION_BYTES, 128 * 1024 * 1024);
+        assert_eq!(MAX_COMPANION_BYTES, package::MAX_ARCHIVE_BYTES);
     }
 
     // One test touches the environment, so nothing races it.

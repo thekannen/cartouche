@@ -41,7 +41,8 @@ export function companionSection(offer: CompanionOffer | null): {
     case "changed":
       return { lines: [CHANGED, ask(offer.repo)], checkbox: { checked: true } };
     case "declined":
-      return { lines: ["You declined its program."], checkbox: { checked: false } };
+      // Ticking it installs the program, so the question is shown again.
+      return { lines: ["You declined its program.", ask(offer.repo)], checkbox: { checked: false } };
     case "waiting":
       return {
         lines: [

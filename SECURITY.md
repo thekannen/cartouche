@@ -32,9 +32,10 @@ community list, the list's own SECURITY.md says how it gets blocked.
   first, downloads it from the mod's own GitHub release, checks the hash,
   and unpacks it into a folder it owns under `%LOCALAPPDATA%\Cartouche`,
   never into the mod's folder. **It never starts the program.** Once you
-  run it, it has your permissions. If the list is unreachable or its
-  approvals can't be read, Cartouche offers no companion. A blocked mod, or
-  a blocked program hash, has its program removed.
+  run it, it has your permissions. Cartouche offers only companions in the
+  last approvals it read: while the list can't be reached, it keeps using
+  those, and when the list is read but its approvals can't be, it offers
+  none. A blocked mod, or a blocked program hash, has its program removed.
 - **The loader** starts only the mods the manager planned, after checking
   each mod's files against the hash Cartouche recorded when it last wrote
   the plan (each time the manager opens or you change a mod); a mod whose

@@ -1447,14 +1447,13 @@ pub struct Installed {
     pub job: Option<packages::CompanionJob>,
 }
 
+/// A companion that was not installed. The window says so once, before
+/// `problem` (`companionOutcome`), so it carries no prefix of its own.
 fn companion_failed(problem: String) -> CompanionResult {
     CompanionResult {
         installed: false,
         folder: None,
-        problem: Some(format!(
-            "Its program was not installed: {}",
-            problem.replace(" Nothing was installed.", "")
-        )),
+        problem: Some(problem.replace(" Nothing was installed.", "")),
     }
 }
 
@@ -2389,10 +2388,8 @@ mod tests {
             assert!(!result.installed);
             assert_eq!(result.folder, None);
             let problem = result.problem.unwrap();
-            assert!(
-                problem.starts_with("Its program was not installed"),
-                "{problem}"
-            );
+            // The window adds the one prefix (`companionOutcome`).
+            assert!(!problem.starts_with("Its program"), "{problem}");
             assert!(!problem.contains("Nothing was installed"), "{problem}");
             assert!(w.state.join("mods").join("hello").is_dir(), "the mod stays");
             assert_eq!(answer.overview.rows[0].id, "hello");
@@ -2411,10 +2408,7 @@ mod tests {
         let result = answer.companion.unwrap();
         assert!(!result.installed);
         let problem = result.problem.unwrap();
-        assert!(
-            problem.starts_with("Its program was not installed: "),
-            "{problem}"
-        );
+        assert!(!problem.starts_with("Its program"), "{problem}");
         assert!(w.state.join("mods").join("hello").is_dir());
         assert!(load(&c).unwrap().companions.is_empty());
 

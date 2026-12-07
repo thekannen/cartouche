@@ -4,6 +4,7 @@
 //! fetches what they read, and asks GitHub about the licence and README.
 //! The checks catch mistakes, not malice.
 
+use cartouche_core::companion;
 use cartouche_core::listing::{
     self, check_companion, check_download, check_release, check_release_manifest, check_zip_opens,
     hash_key,
@@ -22,9 +23,6 @@ pub struct Passed {
     /// The release's companion: its `hash_key` and download address.
     pub companion: Option<(String, Url)>,
 }
-
-/// The most a companion's ZIP may be (256 MiB).
-const MAX_COMPANION_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Where the release comes from: GitHub, or (debug builds only, for tests)
 /// a folder holding `mod.json` and the ZIP its `download` names.
@@ -156,8 +154,9 @@ fn fetch_companion(source: &Source, url: &Url, hex: &str) -> Result<(), String> 
                 .map_err(|e| format!("Couldn't download the companion ({url}): {e}"))?,
         ),
     };
-    let (_, digest) = net::copy_capped(from, &mut bytes, deadline(), MAX_COMPANION_BYTES)
-        .map_err(|e| format!("Couldn't download the companion ({url}): {e}"))?;
+    let (_, digest) =
+        net::copy_capped(from, &mut bytes, deadline(), companion::MAX_COMPANION_BYTES)
+            .map_err(|e| format!("Couldn't download the companion ({url}): {e}"))?;
     net::check_digest(Some(hex), &digest, "companion")?;
     check_zip_opens(&bytes)
 }
