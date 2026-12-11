@@ -311,6 +311,15 @@ instance at each Wonderdraft start.
    `_ready` runs.
 4. Then the next mod in the plan starts.
 
+> **Note:** During `_cartouche_init` your node is not in the tree yet, so
+> `has_node("/root/...")` and `get_node("/root/...")` fail: Godot prints
+> "Can't use get_node() with absolute paths from outside the active scene
+> tree" and `has_node` returns `false`. Reach the tree through
+> `Engine.get_main_loop().root` there instead (verified in stock Godot
+> 3.0.6), or wait for `_ready`.
+> Verified in Wonderdraft 1.1.8.2 on 2026-12-11 (a mod that checked
+> `has_node("/root/global")` in `_cartouche_init` was always declined).
+
 Cartouche defers each mod's start to the end of Wonderdraft's first frame,
 so the editor scene (`/root/Editor`) has normally been added by then. No map
 is open yet, though: Wonderdraft shows its start screen. Anything that needs
@@ -348,7 +357,9 @@ If `_cartouche_init` finds that the mod can't work here, return `false`:
 
 ```gdscript
 func _cartouche_init(info):
-	if not has_node("/root/global"):
+	# Not in the tree yet: look up absolute paths through the main loop.
+	var root = Engine.get_main_loop().root
+	if not root.has_node("global"):
 		print("my-mod: Wonderdraft's globals are missing; not starting")
 		return false
 ```
@@ -1376,9 +1387,11 @@ something is missing:
 ```gdscript
 func _cartouche_init(info):
 	var needed = ["load_sprite", "set_sprite_rotation"]
-	if not has_node("/root/global"):
+	# Not in the tree yet: look up absolute paths through the main loop.
+	var root = Engine.get_main_loop().root
+	if not root.has_node("global"):
 		return false
-	var g = get_node("/root/global")
+	var g = root.get_node("global")
 	if g.canvas != null:
 		for method_name in needed:
 			if not g.canvas.paint_sprite.has_method(method_name):

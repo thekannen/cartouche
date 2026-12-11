@@ -60,9 +60,11 @@ something is missing:
 ```gdscript
 func _cartouche_init(info):
 	var needed = ["load_sprite", "set_sprite_rotation"]
-	if not has_node("/root/global"):
+	# Not in the tree yet: look up absolute paths through the main loop.
+	var root = Engine.get_main_loop().root
+	if not root.has_node("global"):
 		return false
-	var g = get_node("/root/global")
+	var g = root.get_node("global")
 	if g.canvas != null:
 		for method_name in needed:
 			if not g.canvas.paint_sprite.has_method(method_name):
