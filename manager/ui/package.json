@@ -1,7 +1,7 @@
 {
   "name": "cartouche-manager-ui",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Window of Cartouche, an unofficial mod manager for Wonderdraft",
   "type": "module",
   "scripts": {

@@ -1,7 +1,7 @@
 {
   "$schema": "../ui/node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Cartouche",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "identifier": "com.knownframe.cartouche",
   "build": {
     "beforeDevCommand": {

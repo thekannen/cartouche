@@ -4,7 +4,7 @@ pub(crate) use cartouche_core::net::{
 };
 use cartouche_core::{
     companion::MAX_COMPANION_BYTES,
-    listing::{self as core_listing, Companion, ModSource, COMPANION_PLATFORM},
+    listing::{self as core_listing, Companion, ModSource},
     manifest::Manifest,
     net::check_digest,
     package::{self, StagedMod},
@@ -62,7 +62,7 @@ pub enum OfferState {
     Waiting,
     /// The list blocks it (or its mod).
     Blocked,
-    /// Built for another platform than `COMPANION_PLATFORM`.
+    /// The release has no build for this computer's platform.
     OtherPlatform,
     /// The owner declined this hash: shown unticked, not asked again.
     Declined,
@@ -100,7 +100,7 @@ pub(crate) fn companion_offer(
     let Source::Listed(repo) = source else {
         return None;
     };
-    let companion = release.companion.as_ref()?;
+    let companion = release.companion()?;
     let manifest = &release.manifest;
     let (hex, offer_state) =
         companion_state(state, repo, &manifest.id, &manifest.version, companion)?;
@@ -113,18 +113,6 @@ pub(crate) fn companion_offer(
     Some((companion.clone(), offer))
 }
 
-/// Whether a companion built for `platform` runs on this computer.
-/// Companions are `COMPANION_PLATFORM` (Windows) programs, so on macOS and
-/// Linux none is offered. Unit tests act as Windows, so the offer paths are
-/// tested on every platform; `only_windows_runs_a_companion` tests the rule.
-fn runs_here(platform: &str) -> bool {
-    runs_on(cfg!(windows) || cfg!(test), platform)
-}
-
-fn runs_on(windows: bool, platform: &str) -> bool {
-    windows && platform == COMPANION_PLATFORM
-}
-
 /// Where the companion of mod `id` at `version`, from `repo`, stands, with
 /// its hash; `None` when it is malformed or points outside `repo`.
 pub(crate) fn companion_state(
@@ -135,7 +123,7 @@ pub(crate) fn companion_state(
     companion: &Companion,
 ) -> Option<(String, OfferState)> {
     let hex = companion.sha256_hex().ok()?;
-    let offer_state = if !runs_here(&companion.platform) {
+    let offer_state = if !core_listing::companion_runs_here(&companion.platform) {
         OfferState::OtherPlatform
     } else {
         core_listing::check_companion(repo, companion).ok()?;
@@ -562,11 +550,12 @@ pub struct ReleaseInfo {
 
 impl From<Release> for ReleaseInfo {
     fn from(release: Release) -> Self {
+        let companion = release.companion().cloned();
         ReleaseInfo {
             version: release.manifest.version,
             supported_wonderdraft: release.manifest.supported_wonderdraft,
             docs: release.manifest.docs,
-            companion: release.companion,
+            companion,
         }
     }
 }
@@ -853,6 +842,19 @@ mod tests {
 
     const COMPANION_REPO: &str = "x/hello";
 
+    /// The best companion platform for this computer.
+    fn here() -> &'static str {
+        core_listing::companion_platforms_here()[0]
+    }
+
+    /// A companion platform that does not run on this computer.
+    fn elsewhere() -> &'static str {
+        core_listing::COMPANION_PLATFORMS
+            .into_iter()
+            .find(|p| !core_listing::companion_runs_here(p))
+            .unwrap()
+    }
+
     /// A listed release of `hello` in `x/hello` whose companion has hash
     /// `hex` and is built for `platform`.
     fn companion_release(hex: &str, platform: &str) -> Release {
@@ -926,7 +928,7 @@ mod tests {
         let (_temp, state) = companion_state();
         let hex = "1".repeat(64);
         cache(&state, Some(&[&hex]), &[]);
-        let release = companion_release(&hex.to_uppercase(), COMPANION_PLATFORM);
+        let release = companion_release(&hex.to_uppercase(), here());
         let (companion, offer) =
             companion_offer(&state, &Source::Listed(COMPANION_REPO.into()), &release).unwrap();
         assert_eq!(companion.sha256, hex.to_uppercase());
@@ -945,7 +947,7 @@ mod tests {
         );
         // No companion in the release: nothing to offer.
         let mut plain = release.clone();
-        plain.companion = None;
+        plain.companions.clear();
         assert_eq!(offer_state(&state, &plain), None);
     }
 
@@ -957,13 +959,9 @@ mod tests {
         let (_temp, state) = companion_state();
         let hex = "1".repeat(64);
         cache(&state, Some(&[&hex]), &[]);
-        let good = serde_json::to_string(
-            &companion_release(&hex, COMPANION_PLATFORM)
-                .companion
-                .unwrap(),
-        )
-        .unwrap();
-        let no_platform = good.replace(r#","platform":"windows-x64""#, "");
+        let good =
+            serde_json::to_string(&companion_release(&hex, here()).companion().unwrap()).unwrap();
+        let no_platform = good.replace(&format!(r#","platform":"{}""#, here()), "");
         assert_ne!(no_platform, good);
         let wrong_type = good.replace(&format!(r#""{hex}""#), "5");
         assert_ne!(wrong_type, good);
@@ -986,14 +984,14 @@ mod tests {
     fn unapproved_companion_is_waiting() {
         let (_temp, state) = companion_state();
         cache(&state, Some(&[&"2".repeat(64)]), &[]);
-        let release = companion_release(&"1".repeat(64), COMPANION_PLATFORM);
+        let release = companion_release(&"1".repeat(64), here());
         assert_eq!(offer_state(&state, &release), Some(OfferState::Waiting));
     }
 
     #[test]
     fn missing_companions_list_is_waiting() {
         let (_temp, state) = companion_state();
-        let release = companion_release(&"1".repeat(64), COMPANION_PLATFORM);
+        let release = companion_release(&"1".repeat(64), here());
         assert_eq!(
             offer_state(&state, &release),
             Some(OfferState::Waiting),
@@ -1008,13 +1006,24 @@ mod tests {
     }
 
     #[test]
-    fn only_windows_runs_a_companion() {
-        assert!(runs_on(true, COMPANION_PLATFORM));
-        assert!(
-            !runs_on(false, COMPANION_PLATFORM),
-            "never on macOS or Linux"
+    fn the_build_for_this_computer_is_offered() {
+        let (_temp, state) = companion_state();
+        let (mine, theirs) = ("1".repeat(64), "2".repeat(64));
+        cache(&state, Some(&[&mine, &theirs]), &[]);
+        let mut release = companion_release(&theirs, elsewhere());
+        assert_eq!(
+            offer_state(&state, &release),
+            Some(OfferState::OtherPlatform)
         );
-        assert!(!runs_on(true, "linux-x64"));
+        let mut own = release.companions[0].clone();
+        own.platform = here().into();
+        own.sha256 = mine.clone();
+        release.companions.push(own);
+        let (companion, offer) =
+            companion_offer(&state, &Source::Listed(COMPANION_REPO.into()), &release).unwrap();
+        assert_eq!(companion.platform, here());
+        assert_eq!(offer.sha256, mine);
+        assert_eq!(offer.state, OfferState::Offer);
     }
 
     #[test]
@@ -1022,9 +1031,9 @@ mod tests {
         let (_temp, state) = companion_state();
         let hex = "1".repeat(64);
         cache(&state, Some(&[&hex]), &[&hex]);
-        let release = companion_release(&hex, COMPANION_PLATFORM);
+        let release = companion_release(&hex, here());
         assert_eq!(offer_state(&state, &release), Some(OfferState::Blocked));
-        let other = companion_release(&hex, "linux-x64");
+        let other = companion_release(&hex, elsewhere());
         assert_eq!(
             offer_state(&state, &other),
             Some(OfferState::OtherPlatform),
@@ -1057,7 +1066,7 @@ mod tests {
         let hex = "1".repeat(64);
         cache(&state, Some(&[&hex]), &[]);
         settings_with(&state, Some(&hex), None);
-        let release = companion_release(&hex, COMPANION_PLATFORM);
+        let release = companion_release(&hex, here());
         assert_eq!(offer_state(&state, &release), Some(OfferState::Current));
     }
 
@@ -1067,7 +1076,7 @@ mod tests {
         let hex = "1".repeat(64);
         cache(&state, Some(&[&hex]), &[]);
         settings_with(&state, None, Some(&hex));
-        let release = companion_release(&hex, COMPANION_PLATFORM);
+        let release = companion_release(&hex, here());
         assert_eq!(offer_state(&state, &release), Some(OfferState::Declined));
     }
 
@@ -1076,7 +1085,7 @@ mod tests {
         let (_temp, state) = companion_state();
         let (old, new) = ("1".repeat(64), "2".repeat(64));
         cache(&state, Some(&[&old, &new]), &[]);
-        let release = companion_release(&new, COMPANION_PLATFORM);
+        let release = companion_release(&new, here());
         settings_with(&state, None, Some(&old));
         assert_eq!(offer_state(&state, &release), Some(OfferState::Changed));
         // A different hash than the one installed is asked again too.
@@ -1089,7 +1098,7 @@ mod tests {
         let (_temp, state) = companion_state();
         let hex = "1".repeat(64);
         cache(&state, Some(&[&hex]), &[]);
-        let release = companion_release(&hex, COMPANION_PLATFORM);
+        let release = companion_release(&hex, here());
         let link =
             Source::Url("https://github.com/x/hello/releases/latest/download/mod.json".into());
         assert!(companion_offer(&state, &link, &release).is_none());

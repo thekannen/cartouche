@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.2.1 - 2026-12-13
+
+Update now on macOS and Linux, and companion programs for every system.
+
+- **Update now on macOS.** Cartouche downloads the new version, checks it
+  against the release's `SHA256SUMS`, checks that it is signed by the same
+  developer (through Apple's certificate chain, as Cartouche) and notarized
+  by Apple, then replaces Cartouche.app and restarts it. Cartouche.app must be in a folder you can change, such as
+  Applications; otherwise the banner links to the release page as before.
+- **Update now on Linux.** Cartouche downloads the new `.deb`, checks it
+  against `SHA256SUMS` and that it is the `cartouche` package at the new
+  version, checks its hash again, then installs it with pkexec, which asks
+  for your password, and restarts. This is the only time Cartouche asks
+  for root. If the install fails, nothing changes and Cartouche shows the
+  `sudo apt install` command to do it yourself; the downloaded file is
+  kept for that until Cartouche next starts. Offered only for Cartouche
+  installed from the `.deb`.
+- **Companion programs for Windows, macOS and Linux.** A mod's release can
+  list one build per platform in `companions`: `windows-x64`, `linux-x64`,
+  `macos-arm64`, `macos-x64` or `macos-universal`. Cartouche offers the
+  build for your computer, and on a Mac prefers one for its own processor
+  to a universal one. The single `companion` field still works, and is
+  what Cartouche 1.2.0 reads. `cartouche check-listing` checks every build
+  and prints a `companion:` line for each.
+- Files a mod or companion ZIP marks executable stay executable on macOS
+  and Linux.
+- Browse names the systems a mod is for, whichever they are: "macOS only",
+  "Windows and Linux only", not only "Windows only".
+- **Not yet run end to end:** Update now on macOS and Linux from a real
+  release (see KNOWN_LIMITATIONS.md).
+
 ## 1.2.0 - 2026-12-13
 
 Cartouche now runs on macOS and Linux, and it can start Wonderdraft for you.

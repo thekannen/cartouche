@@ -20,9 +20,20 @@ const CLI_EXE: &str = "cartouche.exe";
 const MAX_FILES: usize = 32;
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
-/// A release's zip file name.
+/// A release's Windows zip file name.
 pub fn zip_name(version: &str) -> String {
     format!("cartouche-{version}-windows-x64.zip")
+}
+
+/// The release file Update now installs on `system` (as
+/// `platform::current` names it): the Windows zip, the macOS app's zip, or
+/// the Linux `.deb`.
+pub fn asset_name(version: &str, system: &str) -> String {
+    match system {
+        "macos" => format!("cartouche-{version}-macos-universal.zip"),
+        "linux" => format!("cartouche-{version}-linux-amd64.deb"),
+        _ => zip_name(version),
+    }
 }
 
 /// The lowercase hex hash `sums` (`sha256sum` output: `<hash>  <name>` or
@@ -49,7 +60,8 @@ const MAX_SUMS_BYTES: u64 = 16 * 1024;
 const MAX_ZIP_BYTES: u64 = 64 * 1024 * 1024;
 const DOWNLOAD_TIME: Duration = Duration::from_secs(300);
 
-/// A release zip saved to disk and checked against `SHA256SUMS`.
+/// A release file (`asset_name`: a zip, or the Linux `.deb`) saved to
+/// disk and checked against `SHA256SUMS`.
 #[derive(Debug)]
 pub struct Downloaded {
     pub zip: PathBuf,
@@ -72,7 +84,7 @@ pub fn download(
             "Version {version} is not a newer release than {current}. Nothing was downloaded."
         ));
     }
-    let name = zip_name(version);
+    let name = asset_name(version, crate::platform::current());
     let deadline = Instant::now() + DOWNLOAD_TIME;
     let sums = net::fetch_file(base, SUMS_FILE, deadline, MAX_SUMS_BYTES)?;
     let sums = String::from_utf8_lossy(&sums);
@@ -541,7 +553,7 @@ mod tests {
 
     fn release_folder(zip: &[u8], sums_hash_hex: Option<&str>) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let name = zip_name("1.0.1");
+        let name = asset_name("1.0.1", crate::platform::current());
         fs::write(dir.path().join(&name), zip).unwrap();
         if let Some(h) = sums_hash_hex {
             fs::write(
@@ -564,17 +576,34 @@ mod tests {
     }
 
     #[test]
+    fn each_system_downloads_its_own_file() {
+        assert_eq!(
+            asset_name("1.2.1", "windows"),
+            "cartouche-1.2.1-windows-x64.zip"
+        );
+        assert_eq!(
+            asset_name("1.2.1", "macos"),
+            "cartouche-1.2.1-macos-universal.zip"
+        );
+        assert_eq!(
+            asset_name("1.2.1", "linux"),
+            "cartouche-1.2.1-linux-amd64.deb"
+        );
+    }
+
+    #[test]
     fn download_saves_the_zip_and_its_hash() {
         let zip = under(TOP, &SIX);
         let src = release_folder(&zip, Some(&sha(&zip)));
         let dest = tempfile::tempdir().unwrap();
         let out = dest.path().join("new");
         let got = download(&ListBase::Folder(src.path().into()), "1.0.0", "1.0.1", &out).unwrap();
-        assert_eq!(got.zip, out.join("cartouche-1.0.1-windows-x64.zip"));
+        let name = asset_name("1.0.1", crate::platform::current());
+        assert_eq!(got.zip, out.join(&name));
         assert_eq!(got.sha256, sha(&zip));
         assert_eq!(got.version, "1.0.1");
         assert_eq!(fs::read(&got.zip).unwrap(), zip);
-        assert!(!out.join("cartouche-1.0.1-windows-x64.zip.part").exists());
+        assert!(!out.join(format!("{name}.part")).exists());
     }
 
     #[test]
@@ -613,7 +642,10 @@ mod tests {
             dest.path(),
         )
         .unwrap_err();
-        assert!(err.contains("cartouche-1.0.1-windows-x64.zip"), "{err}");
+        assert!(
+            err.contains(&asset_name("1.0.1", crate::platform::current())),
+            "{err}"
+        );
         assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
     }
 

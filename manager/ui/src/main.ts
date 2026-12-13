@@ -917,7 +917,7 @@ async function checkUpdates(manual = false): Promise<void> {
   }
 }
 
-type AppUpdate = { current: string; available: string | null };
+type AppUpdate = { current: string; available: string | null; can_update_now: boolean };
 
 /** Asks whether a newer Cartouche is released. On start it stays quiet unless
  * it finds one; on demand it says what it found. The notice offers Update now
@@ -936,9 +936,10 @@ async function checkAppUpdate(manual = false): Promise<void> {
       const version = found.available;
       $("app-update-text").textContent = `Cartouche ${version} is out.`;
       $<HTMLButtonElement>("app-update-now").onclick = () => confirmAppUpdate(version);
-      // Update now installs the Windows zip; on macOS and Linux the new
-      // version comes from the release page.
-      $("app-update-now").hidden = !WINDOWS;
+      // Update now needs an installed Cartouche: the folder on Windows,
+      // Cartouche.app on macOS, the .deb on Linux. Otherwise only the
+      // release page is offered.
+      $("app-update-now").hidden = !found.can_update_now;
       $<HTMLButtonElement>("app-update-page").onclick = () =>
         void invoke("open_release", { version }).catch((e) => say(String(e), "error"));
       status.textContent = `Cartouche ${version} is available (you have ${found.current}).`;
@@ -954,11 +955,18 @@ async function checkAppUpdate(manual = false): Promise<void> {
   }
 }
 
+/** What the system may ask during Update now. */
+const UPDATE_ASKS: Record<typeof PLATFORM, string> = {
+  windows: "Windows may ask for administrator rights.",
+  mac: "Cartouche.app is replaced in its folder.",
+  linux: "Linux asks for your password to install the package.",
+};
+
 function confirmAppUpdate(version: string): void {
   const dialog = $<HTMLDialogElement>("update-dialog");
   $("update-text").textContent =
     `Update Cartouche to ${version}? It downloads the release, checks it and restarts Cartouche. ` +
-    "Windows may ask for administrator rights.";
+    UPDATE_ASKS[PLATFORM];
   const close = () => dialog.close();
   $<HTMLButtonElement>("update-yes").onclick = () => {
     close();

@@ -465,21 +465,26 @@ pub fn check_download(repo: &str, download: &str) -> Result<Url, String> {
 /// A release's `mod.json` asset: the mod's manifest plus where its ZIP is
 /// and the ZIP's SHA-256 (spec §6).
 ///
-/// A `companion` that is not a valid `Companion` costs the mod nothing: it
-/// parses as `None`, with the reason in `companion_problem`. The listing
-/// checks (`check_release_manifest`) report that reason.
+/// Its programs: `companion` (one build; the only field Cartouche 1.2.0 and
+/// earlier read) and `companions` (a list, one build per platform). Both
+/// are read, `companion` first. A build that is not a valid `Companion`
+/// costs the mod nothing: it is left out, with the reason in
+/// `companion_problems`, which the listing checks (`check_release_manifest`)
+/// report. A second build for the same platform is left out too, unless it
+/// is the same build (the usual way to keep `companion` for older Cartouche).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(from = "RawRelease")]
 pub struct Release {
     pub manifest: Manifest,
     pub download: String,
     pub sha256: Option<String>,
-    pub companion: Option<Companion>,
-    /// Why `companion` was given but could not be read.
-    pub companion_problem: Option<String>,
+    /// Every readable build, one per platform, `companion` first.
+    pub companions: Vec<Companion>,
+    /// Why a build was given but left out.
+    pub companion_problems: Vec<String>,
 }
 
-/// A `Release` as written, its `companion` not yet read.
+/// A `Release` as written, its companions not yet read.
 #[derive(Deserialize)]
 struct RawRelease {
     #[serde(flatten)]
@@ -488,34 +493,97 @@ struct RawRelease {
     sha256: Option<String>,
     #[serde(default)]
     companion: Option<serde_json::Value>,
+    #[serde(default)]
+    companions: Option<serde_json::Value>,
 }
 
 impl From<RawRelease> for Release {
     fn from(raw: RawRelease) -> Self {
-        let (companion, companion_problem) =
-            match raw.companion.map(serde_json::from_value::<Companion>) {
-                None => (None, None),
-                Some(Ok(companion)) => (Some(companion), None),
-                Some(Err(e)) => (
-                    None,
-                    Some(format!("The release's companion is not valid: {e}")),
-                ),
-            };
+        let mut companions: Vec<Companion> = Vec::new();
+        let mut companion_problems = Vec::new();
+        let mut take = |value: serde_json::Value, field: &str| match serde_json::from_value::<
+            Companion,
+        >(value)
+        {
+            Err(e) => companion_problems.push(format!("The release's {field} is not valid: {e}")),
+            Ok(c) => match companions.iter().find(|have| have.platform == c.platform) {
+                None => companions.push(c),
+                Some(have) if *have == c => {}
+                Some(_) => companion_problems.push(format!(
+                    "The release offers two different companions for {}; only the first is used.",
+                    c.platform
+                )),
+            },
+        };
+        if let Some(value) = raw.companion {
+            take(value, "companion");
+        }
+        match raw.companions {
+            None => {}
+            Some(serde_json::Value::Array(list)) => {
+                for value in list {
+                    take(value, "companions entry");
+                }
+            }
+            Some(_) => companion_problems
+                .push("The release's companions must be a list of companions.".to_string()),
+        }
         Release {
             manifest: raw.manifest,
             download: raw.download,
             sha256: raw.sha256,
-            companion,
-            companion_problem,
+            companions,
+            companion_problems,
         }
     }
 }
 
-/// The one platform a companion program is built for.
-pub const COMPANION_PLATFORM: &str = "windows-x64";
+impl Release {
+    /// The build for this computer (`companion_platforms_here`, in that
+    /// order of preference); else the first build, which then does not run
+    /// here; `None` when the release offers no program.
+    pub fn companion(&self) -> Option<&Companion> {
+        companion_platforms_here()
+            .iter()
+            .find_map(|p| self.companions.iter().find(|c| c.platform == *p))
+            .or_else(|| self.companions.first())
+    }
+}
+
+/// The platforms a companion program may be built for.
+pub const COMPANION_PLATFORMS: [&str; 5] = [
+    "windows-x64",
+    "linux-x64",
+    "macos-arm64",
+    "macos-x64",
+    "macos-universal",
+];
+
+/// The companion platforms that run on this computer, best first. Windows
+/// and Linux Cartouche are x64 builds; on a Mac, a build for its own
+/// processor comes before a universal one.
+pub fn companion_platforms_here() -> &'static [&'static str] {
+    companion_platforms_on(crate::platform::current(), std::env::consts::ARCH)
+}
+
+/// `companion_platforms_here` for `system` (as `platform::current` names
+/// it) and `arch` (as `std::env::consts::ARCH` does).
+pub fn companion_platforms_on(system: &str, arch: &str) -> &'static [&'static str] {
+    match (system, arch) {
+        ("windows", _) => &["windows-x64"],
+        ("macos", "aarch64") => &["macos-arm64", "macos-universal"],
+        ("macos", _) => &["macos-x64", "macos-universal"],
+        _ => &["linux-x64"],
+    }
+}
+
+/// Whether a companion built for `platform` runs on this computer.
+pub fn companion_runs_here(platform: &str) -> bool {
+    companion_platforms_here().contains(&platform)
+}
 
 /// A program a release may offer alongside its mod: where its ZIP is, the
-/// ZIP's SHA-256, and the platform it runs on.
+/// ZIP's SHA-256, and the platform it runs on (one of `COMPANION_PLATFORMS`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Companion {
     pub download: String,
@@ -534,14 +602,15 @@ impl Companion {
     }
 }
 
-/// A companion's problem, if any: a well-formed hash, the known platform, and
+/// A companion's problem, if any: a well-formed hash, a known platform, and
 /// a download in `repo`'s GitHub releases. Pure: no network.
 pub fn check_companion(repo: &str, c: &Companion) -> Result<Url, String> {
     c.sha256_hex()?;
-    if c.platform != COMPANION_PLATFORM {
+    if !COMPANION_PLATFORMS.contains(&c.platform.as_str()) {
         return Err(format!(
-            "The companion is for {}, not {COMPANION_PLATFORM}.",
-            c.platform
+            "The companion is for {:?}, not one of {}.",
+            c.platform,
+            COMPANION_PLATFORMS.join(", ")
         ));
     }
     check_download(repo, &c.download)
@@ -731,10 +800,8 @@ pub fn check_release_manifest(
     if let Err(e) = release.sha256_hex() {
         problems.push(e);
     }
-    if let Some(problem) = &release.companion_problem {
-        problems.push(problem.clone());
-    }
-    if let Some(companion) = &release.companion {
+    problems.extend(release.companion_problems.iter().cloned());
+    for companion in &release.companions {
         if let Err(e) = check_companion(repo, companion) {
             problems.push(e);
         }
@@ -1319,7 +1386,7 @@ mod tests {
     }
 
     fn good_companion() -> Companion {
-        companion(COMPANION_DOWNLOAD, &"ab".repeat(32), COMPANION_PLATFORM)
+        companion(COMPANION_DOWNLOAD, &"ab".repeat(32), "windows-x64")
     }
 
     /// A release mod.json for the good ZIP with `companion` set (or absent).
@@ -1336,7 +1403,8 @@ mod tests {
     #[test]
     fn release_without_companion_parses_as_none() {
         let release: Release = serde_json::from_slice(&release_with_companion(None)).unwrap();
-        assert!(release.companion.is_none());
+        assert!(release.companion().is_none());
+        assert!(release.companions.is_empty());
     }
 
     #[test]
@@ -1344,7 +1412,7 @@ mod tests {
         let value = serde_json::to_value(good_companion()).unwrap();
         let release: Release =
             serde_json::from_slice(&release_with_companion(Some(value))).unwrap();
-        let c = release.companion.unwrap();
+        let c = release.companion().unwrap();
         assert_eq!(c.download, COMPANION_DOWNLOAD);
         assert_eq!(c.sha256, "ab".repeat(32));
         assert_eq!(c.platform, "windows-x64");
@@ -1356,7 +1424,7 @@ mod tests {
         let c = companion(
             "https://github.com/x/other/releases/download/v1/c.zip",
             &"ab".repeat(32),
-            COMPANION_PLATFORM,
+            "windows-x64",
         );
         let e = check_companion(REPO, &c).unwrap_err();
         assert!(e.contains("outside"), "{e}");
@@ -1365,16 +1433,134 @@ mod tests {
 
     #[test]
     fn companion_bad_hash_is_refused() {
-        let c = companion(COMPANION_DOWNLOAD, &"a".repeat(63), COMPANION_PLATFORM);
+        let c = companion(COMPANION_DOWNLOAD, &"a".repeat(63), "windows-x64");
         assert!(c.sha256_hex().is_err());
         assert!(check_companion(REPO, &c).is_err());
     }
 
     #[test]
-    fn companion_other_platform_is_refused() {
-        let c = companion(COMPANION_DOWNLOAD, &"ab".repeat(32), "linux-x64");
-        let e = check_companion(REPO, &c).unwrap_err();
-        assert!(e.contains("linux-x64"), "{e}");
+    fn companion_platforms_are_checked() {
+        for platform in COMPANION_PLATFORMS {
+            let c = companion(COMPANION_DOWNLOAD, &"ab".repeat(32), platform);
+            assert!(check_companion(REPO, &c).is_ok(), "{platform}");
+        }
+        for platform in ["win32", "macos", "linux-arm64", ""] {
+            let c = companion(COMPANION_DOWNLOAD, &"ab".repeat(32), platform);
+            let e = check_companion(REPO, &c).unwrap_err();
+            assert!(e.contains("not one of"), "{e}");
+        }
+    }
+
+    #[test]
+    fn companion_platforms_per_system() {
+        assert_eq!(companion_platforms_on("windows", "x86_64"), ["windows-x64"]);
+        assert_eq!(
+            companion_platforms_on("windows", "aarch64"),
+            ["windows-x64"]
+        );
+        assert_eq!(companion_platforms_on("linux", "x86_64"), ["linux-x64"]);
+        assert_eq!(
+            companion_platforms_on("macos", "aarch64"),
+            ["macos-arm64", "macos-universal"]
+        );
+        assert_eq!(
+            companion_platforms_on("macos", "x86_64"),
+            ["macos-x64", "macos-universal"]
+        );
+        for p in companion_platforms_here() {
+            assert!(COMPANION_PLATFORMS.contains(p), "{p}");
+        }
+    }
+
+    fn release_json_with(extra: serde_json::Value) -> Vec<u8> {
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&release_with_companion(None)).unwrap();
+        for (k, v) in extra.as_object().unwrap() {
+            value[k] = v.clone();
+        }
+        serde_json::to_vec(&value).unwrap()
+    }
+
+    fn build(platform: &str, byte: &str) -> serde_json::Value {
+        serde_json::to_value(companion(COMPANION_DOWNLOAD, &byte.repeat(32), platform)).unwrap()
+    }
+
+    #[test]
+    fn a_release_offers_one_build_per_platform() {
+        let here = companion_platforms_here()[0];
+        let elsewhere = COMPANION_PLATFORMS
+            .iter()
+            .find(|p| !companion_platforms_here().contains(p))
+            .unwrap();
+        // The build for this computer is chosen wherever it is listed.
+        let bytes = release_json_with(serde_json::json!({
+            "companion": build(elsewhere, "aa"),
+            "companions": [build(elsewhere, "aa"), build(here, "bb")],
+        }));
+        let release: Release = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            release.companions.len(),
+            2,
+            "the repeated build counts once"
+        );
+        assert!(
+            release.companion_problems.is_empty(),
+            "{:?}",
+            release.companion_problems
+        );
+        assert_eq!(release.companion().unwrap().platform, here);
+        assert!(companion_runs_here(here));
+        assert!(!companion_runs_here(elsewhere));
+        let (_, problems) = check_release_manifest(&bytes, REPO, None);
+        assert!(problems.is_empty(), "{problems:?}");
+
+        // No build for this computer: the first, which does not run here.
+        let bytes =
+            release_json_with(serde_json::json!({ "companions": [build(elsewhere, "aa")] }));
+        let release: Release = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(release.companion().unwrap().platform, *elsewhere);
+    }
+
+    #[test]
+    fn a_universal_mac_build_is_second_choice() {
+        if crate::platform::current() != "macos" {
+            return;
+        }
+        let own = companion_platforms_here()[0];
+        let bytes = release_json_with(serde_json::json!({
+            "companions": [build("macos-universal", "aa"), build(own, "bb")],
+        }));
+        let release: Release = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(release.companion().unwrap().platform, own);
+        let bytes = release_json_with(serde_json::json!({
+            "companions": [build("windows-x64", "aa"), build("macos-universal", "bb")],
+        }));
+        let release: Release = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(release.companion().unwrap().platform, "macos-universal");
+    }
+
+    #[test]
+    fn two_builds_for_one_platform_keep_the_first() {
+        let bytes = release_json_with(serde_json::json!({
+            "companion": build("windows-x64", "aa"),
+            "companions": [build("windows-x64", "bb")],
+        }));
+        let release: Release = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(release.companions.len(), 1);
+        assert_eq!(release.companions[0].sha256, "aa".repeat(32));
+        assert_eq!(release.companion_problems.len(), 1);
+        assert!(release.companion_problems[0].contains("two different"));
+        let (_, problems) = check_release_manifest(&bytes, REPO, None);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+    }
+
+    #[test]
+    fn companions_must_be_a_list() {
+        let bytes =
+            release_json_with(serde_json::json!({ "companions": build("linux-x64", "aa") }));
+        let release: Release = serde_json::from_slice(&bytes).unwrap();
+        assert!(release.companions.is_empty());
+        assert!(release.companion_problems[0].contains("must be a list"));
     }
 
     #[test]
@@ -1405,8 +1591,8 @@ mod tests {
         for bad in [no_platform, wrong_type, serde_json::json!("tool.zip")] {
             let bytes = release_with_companion(Some(bad.clone()));
             let release: Release = serde_json::from_slice(&bytes).unwrap();
-            assert!(release.companion.is_none(), "{bad}");
-            assert!(release.companion_problem.is_some(), "{bad}");
+            assert!(release.companion().is_none(), "{bad}");
+            assert_eq!(release.companion_problems.len(), 1, "{bad}");
             // The listing check stays strict: it reports the companion.
             let (release, problems) = check_release_manifest(&bytes, REPO, None);
             assert!(release.is_some(), "{bad}");
@@ -1420,7 +1606,7 @@ mod tests {
             release_with_companion(None),
         ] {
             let release: Release = serde_json::from_slice(&bytes).unwrap();
-            assert!(release.companion_problem.is_none());
+            assert!(release.companion_problems.is_empty());
         }
     }
 

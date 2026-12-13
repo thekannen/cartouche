@@ -175,12 +175,33 @@ pub(crate) fn extract<R: Read + Seek>(
             return Err(invalid("The expanded ZIP exceeds 128 MiB."));
         }
         fs::create_dir_all(path.parent().expect("validated ZIP path"))?;
-        let mut output = OpenOptions::new().write(true).create_new(true).open(path)?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
         let written = io::copy(&mut (&mut entry).take(remaining + 1), &mut output)?;
+        keep_executable(&path, entry.unix_mode())?;
         remaining = remaining
             .checked_sub(written)
             .ok_or_else(|| invalid("The expanded ZIP exceeds 128 MiB."))?;
     }
+    Ok(())
+}
+
+/// A file the ZIP marks executable (any `x` bit in its Unix mode) becomes
+/// 0755, so a companion program built for macOS or Linux can run. Nothing
+/// else of the mode is kept. Windows has no such bit.
+#[cfg(unix)]
+fn keep_executable(path: &Path, mode: Option<u32>) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if mode.is_some_and(|m| m & 0o111 != 0) {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn keep_executable(_: &Path, _: Option<u32>) -> io::Result<()> {
     Ok(())
 }
 
@@ -404,5 +425,29 @@ mod tests {
             hash::mod_hash(&installed).unwrap(),
             hash::package_hash(&checkout).unwrap()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_bits_are_kept_as_0755() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, mode) in [("tool", 0o700), ("notes.txt", 0o666)] {
+            let options = zip::write::SimpleFileOptions::default().unix_permissions(mode);
+            zip.start_file(name, options).unwrap();
+            zip.write_all(b"x").unwrap();
+        }
+        let bytes = zip.finish().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        extract(zip::ZipArchive::new(bytes).unwrap(), temp.path()).unwrap();
+        let mode = |name: &str| {
+            fs::metadata(temp.path().join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode("tool"), 0o755);
+        assert_eq!(mode("notes.txt") & 0o111, 0, "no x bit is added");
     }
 }

@@ -90,7 +90,8 @@ The Mac app is signed and notarized. The full steps are in
    `/opt/Wonderdraft`, where Wonderdraft's own `.deb` installs it; press
    **Install loader**. If Cartouche says it can't write there, make the
    folder yours with `sudo chown "$USER" /opt/Wonderdraft` and try again.
-   Cartouche never asks for root itself.
+   Cartouche asks for root only for **Update now**, through pkexec, to
+   install its own new package.
 4. **Start Wonderdraft** as usual or from Cartouche: your mods load either
    way.
 5. **Add mods** as on Windows.

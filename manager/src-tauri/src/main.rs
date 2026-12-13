@@ -137,8 +137,10 @@ fn browse(ctx: Shared<'_>) -> Result<commands::BrowseView, String> {
 /// Is a newer Cartouche released? Reads `latest.json` without the context held.
 #[tauri::command(async)]
 fn check_app_update(ctx: Shared<'_>) -> Result<commands::AppUpdate, String> {
-    let base = with(ctx, |c| Ok(c.update_base.clone()))?;
-    commands::app_update(&base)
+    let (base, can) = with(ctx, |c| {
+        Ok((c.update_base.clone(), commands::update_target(c).is_ok()))
+    })?;
+    commands::app_update(&base, can)
 }
 
 /// Update now, first step: downloads and checks the release (network,
@@ -160,10 +162,26 @@ fn apply_app_update(app: tauri::AppHandle, ctx: Shared<'_>) -> Result<(), String
     Ok(())
 }
 
-/// Starts `manager --wait-for <this process>`, with no console window.
+/// Starts `manager --wait-for <this process>`, with no console window. A
+/// macOS app (`….app`) is started with `open -n`, so macOS launches it as an
+/// app.
 fn restart(manager: &std::path::Path) -> std::io::Result<()> {
+    let pid = std::process::id().to_string();
+    if manager.extension().is_some_and(|e| e == "app") {
+        return std::process::Command::new("/usr/bin/open")
+            .arg("-n")
+            .arg(manager)
+            .args(["--args", "--wait-for", &pid])
+            .status()
+            .and_then(|status| {
+                status
+                    .success()
+                    .then_some(())
+                    .ok_or_else(|| std::io::Error::other(format!("open exited with {status}")))
+            });
+    }
     let mut command = std::process::Command::new(manager);
-    command.args(["--wait-for", &std::process::id().to_string()]);
+    command.args(["--wait-for", &pid]);
     if let Some(dir) = manager.parent() {
         command.current_dir(dir);
     }
@@ -195,8 +213,33 @@ fn wait_for_exit(pid: u32) {
     }
 }
 
+/// Waits up to 30 s for process `pid` to exit (the manager being replaced),
+/// asking `ps` every 100 ms; if it can't ask, carries on. A zombie counts
+/// as gone: a manager Wonderdraft started is never reaped while Wonderdraft
+/// runs, yet it has exited and let go of the single-instance lock.
 #[cfg(not(windows))]
-fn wait_for_exit(_pid: u32) {}
+fn wait_for_exit(pid: u32) {
+    let pid = pid.to_string();
+    for _ in 0..300 {
+        let alive = std::process::Command::new("/bin/ps")
+            .args(["-o", "stat=", "-p", &pid])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|out| still_running(out.status.success(), &out.stdout));
+        if !alive {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// From `ps -o stat= -p <pid>`: listed and not a zombie (`Z`).
+#[cfg(not(windows))]
+fn still_running(listed: bool, stat: &[u8]) -> bool {
+    let stat = String::from_utf8_lossy(stat);
+    let stat = stat.trim();
+    listed && !stat.is_empty() && !stat.starts_with('Z')
+}
 
 #[tauri::command(async)]
 fn open_release(ctx: Shared<'_>, version: String) -> Result<(), String> {
@@ -404,4 +447,34 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running the mod manager");
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_zombie_has_exited() {
+        assert!(still_running(true, b"S+\n"));
+        assert!(still_running(true, b"R"));
+        assert!(!still_running(true, b"Z+\n"));
+        assert!(!still_running(true, b""));
+        assert!(!still_running(false, b""));
+    }
+
+    #[test]
+    fn waiting_ends_when_the_process_exits() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("0.3")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        // Reaped on another thread, as a real parent would; an unreaped
+        // child would stay a zombie, which also counts as gone.
+        let reaper = std::thread::spawn(move || child.wait());
+        let started = std::time::Instant::now();
+        wait_for_exit(pid);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        reaper.join().unwrap().unwrap();
+    }
 }

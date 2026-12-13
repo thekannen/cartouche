@@ -46,14 +46,24 @@ two more fields. See [Sharing your mod](../../getting-started/sharing.md).
 | `download` | String | yes, in a release manifest | The `https://` address of the release ZIP. |
 | `sha256` | String | yes, in a release manifest | The ZIP's SHA-256 as 64 hex digits. |
 
-A release manifest may also have one `companion` object. It describes a
-separate program that comes with the mod.
+A release manifest may also offer a separate program that comes with the
+mod: a `companions` list with one build per platform, and, for Cartouche
+1.2.0 and earlier, which read only that field, a single `companion` object.
+Each build is an object with these fields:
 
 | Field | Type | Required | Rule |
 | --- | --- | --- | --- |
-| `companion.download` | String | yes, inside `companion` | The `https://` address of a ZIP in the same repository's release as the mod. |
-| `companion.sha256` | String | yes, inside `companion` | The ZIP's SHA-256 as 64 hex digits. |
-| `companion.platform` | String | yes, inside `companion` | `windows-x64`. Cartouche does not offer a companion made for another platform; the install dialog says so. |
+| `download` | String | yes | The `https://` address of a ZIP in the same repository's release as the mod. |
+| `sha256` | String | yes | The ZIP's SHA-256 as 64 hex digits. |
+| `platform` | String | yes | One of `windows-x64`, `linux-x64`, `macos-arm64`, `macos-x64` or `macos-universal`. |
+
+Cartouche offers the build for the computer it runs on. A Mac prefers a
+build for its own processor (`macos-arm64` or `macos-x64`) to
+`macos-universal`. With no build for the computer, the install dialog says
+the program is not made for it. List each platform once; repeating your
+`companion` build in `companions` is fine. Files the ZIP marks executable
+stay executable on macOS and Linux. Cartouche keeps no symbolic links, so a
+Mac build is best a plain program rather than an app bundle.
 
 Cartouche offers a companion only for a mod installed from the community
 list, and only when the list has approved its hash. It never starts it. The
@@ -61,8 +71,9 @@ list's [RULES.md](https://github.com/thekannen/cartouche-mods/blob/main/RULES.md
 says what a companion must be, and you upload the file to VirusTotal before
 submitting. See [Sharing your mod](../../getting-started/sharing.md).
 
-A `companion` with a field missing or of the wrong type does not stop the mod
-installing: Cartouche offers no program with it, and `cartouche
+A build with a field missing or of the wrong type, a second, different
+build for one platform, or a `companions` that is not a list does not stop
+the mod installing: Cartouche leaves that build out, and `cartouche
 check-listing` reports what is wrong.
 
 ## Errors

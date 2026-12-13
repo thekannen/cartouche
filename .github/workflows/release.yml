@@ -172,6 +172,10 @@ jobs:
           files=$(dpkg-deb -c "cartouche-$v-linux-amd64.deb")
           grep -qE ' (\./)?usr/bin/cartouche-manager$' <<< "$files"
           grep -qE ' (\./)?usr/bin/cartouche$' <<< "$files"
+          # Update now on Linux installs only package cartouche at exactly
+          # the version offered.
+          test "$(dpkg-deb --field "cartouche-$v-linux-amd64.deb" Package)" = cartouche
+          test "$(dpkg-deb --field "cartouche-$v-linux-amd64.deb" Version)" = "$v"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cartouche-linux-deb

@@ -84,6 +84,9 @@ pub struct Ctx {
     pub writable: Box<dyn Fn(&Path) -> bool + Send + Sync>,
     /// macOS runs this manager from a temporary copy (App Translocation).
     pub translocated: bool,
+    /// Linux: dpkg lists the `cartouche` package, so Update now can
+    /// install the next `.deb` over it.
+    pub from_deb: bool,
     /// Where companion programs are kept (`companion::companion_root`);
     /// `None` when no usable folder exists, so none can be removed.
     pub companion_root: Option<PathBuf>,
@@ -223,6 +226,7 @@ impl Ctx {
             updating: Default::default(),
             writable: Box::new(self_update::writable),
             translocated: std::env::current_exe().is_ok_and(|exe| translocated(&exe)),
+            from_deb: Path::new(DPKG_LIST).exists(),
             companion_root: cartouche_core::companion::companion_root().ok(),
         })
     }
@@ -778,15 +782,19 @@ fn join_notice(first: Option<String>, then: String) -> Option<String> {
 pub struct AppUpdate {
     pub current: String,
     pub available: Option<String>,
+    /// Update now can install it here (`update_target`); else the window
+    /// offers only the release page.
+    pub can_update_now: bool,
 }
 
 /// Reads `latest.json` from `base` (network: call without the context held).
-pub fn app_update(base: &ListBase) -> Result<AppUpdate, String> {
+pub fn app_update(base: &ListBase, can_update_now: bool) -> Result<AppUpdate, String> {
     let current = env!("CARGO_PKG_VERSION");
     let found = cartouche_core::app_update::check(base, current)?;
     Ok(AppUpdate {
         current: current.to_string(),
         available: found.map(|a| a.version),
+        can_update_now,
     })
 }
 
@@ -800,19 +808,51 @@ pub fn open_release(ctx: &Ctx, version: &str) -> Result<(), String> {
 }
 
 const UPDATE_RUNNING: &str = "An update is already in progress.";
-const NOT_HERE: &str =
-    "Update now installs the Windows build. On this system, get the new version from the release page.";
 const MANAGER_EXE: &str = "cartouche-manager.exe";
+/// Where the `.deb` puts the manager.
+const DEB_DIR: &str = "/usr/bin";
+/// dpkg's file list for the installed `cartouche` package.
+const DPKG_LIST: &str = "/var/lib/dpkg/info/cartouche.list";
 
-/// Starts Update now's download: refused while one runs. Returns where
-/// from and the folder to save into; the caller downloads without the
-/// context held, then calls [`finish_app_update`].
-pub fn begin_app_update(ctx: &Ctx) -> Result<(ListBase, PathBuf), String> {
-    // The release zip is the Windows build: unpacked into a macOS app it would
-    // break the app and its signature.
-    if !cfg!(windows) {
-        return Err(NOT_HERE.to_string());
+/// What Update now replaces on this system.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UpdateTarget {
+    /// The manager's folder, from the Windows zip.
+    Folder,
+    /// `Cartouche.app`, from the macOS zip.
+    App(PathBuf),
+    /// The installed `cartouche` package, from the `.deb`.
+    Deb,
+}
+
+/// What Update now would replace here, or why it can't: on macOS the
+/// manager must run from `Cartouche.app`, not a translocated copy; on Linux
+/// from the `.deb` (`/usr/bin`).
+pub(crate) fn update_target(ctx: &Ctx) -> Result<UpdateTarget, String> {
+    let not_installed = || {
+        format!(
+            "Update now updates an installed Cartouche, and this one runs from {}. Get the \
+             new version from the release page.",
+            ctx.app_dir.display()
+        )
+    };
+    match cartouche_core::platform::current() {
+        "windows" => Ok(UpdateTarget::Folder),
+        "macos" if ctx.translocated => Err(TRANSLOCATED.to_string()),
+        "macos" => cartouche_core::mac_update::bundle_of(&ctx.app_dir)
+            .map(UpdateTarget::App)
+            .ok_or_else(not_installed),
+        _ if ctx.app_dir == Path::new(DEB_DIR) && ctx.from_deb => Ok(UpdateTarget::Deb),
+        _ => Err(not_installed()),
     }
+}
+
+/// Starts Update now's download: refused while one runs, or where it can't
+/// install (`update_target`). Returns where from and the folder to save
+/// into; the caller downloads without the context held, then calls
+/// [`finish_app_update`].
+pub fn begin_app_update(ctx: &Ctx) -> Result<(ListBase, PathBuf), String> {
+    update_target(ctx)?;
     if ctx
         .updating
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -859,15 +899,16 @@ pub(crate) fn update_declined(app_dir: &Path) -> String {
     )
 }
 
-/// Applies the downloaded release to the manager's folder: in-process when
-/// that folder is writable, else `cartouche --state-dir <abs> apply-update
-/// <dir> <zip> <sha256> <version>` elevated (one UAC prompt, the installed
-/// `cartouche.exe`). Returns the manager to start. The download is used
-/// once: after a failure, Update now downloads again.
+/// Applies the downloaded release. On Windows, to the manager's folder:
+/// in-process when that folder is writable, else `cartouche --state-dir
+/// <abs> apply-update <dir> <zip> <sha256> <version>` elevated (one UAC
+/// prompt, the installed `cartouche.exe`). On macOS it swaps
+/// `Cartouche.app` (`mac_update`); on Linux it installs the `.deb` with
+/// pkexec (`deb_update`). Returns what to start: the manager, or on macOS
+/// the app. The download is used once: after a failure, Update now
+/// downloads again.
 pub fn apply_app_update(ctx: &Ctx) -> Result<PathBuf, String> {
-    if !cfg!(windows) {
-        return Err(NOT_HERE.to_string());
-    }
+    let target = update_target(ctx)?;
     if ctx.updating.load(Ordering::SeqCst) {
         return Err(UPDATE_RUNNING.to_string());
     }
@@ -877,6 +918,15 @@ pub fn apply_app_update(ctx: &Ctx) -> Result<PathBuf, String> {
         .map_err(text)?
         .take()
         .ok_or_else(|| "Download the update first.".to_string())?;
+    if target != UpdateTarget::Folder {
+        let applied = apply_elsewhere(ctx, &target, &got);
+        // A failed Linux install names the .deb for installing by hand, so
+        // it stays (the next start clears the folder).
+        if applied.is_ok() || target != UpdateTarget::Deb {
+            let _ = std::fs::remove_file(&got.zip);
+        }
+        return applied;
+    }
     let dir = &ctx.app_dir;
     let applied = if (ctx.writable)(dir) {
         std::fs::read(&got.zip)
@@ -908,6 +958,45 @@ pub fn apply_app_update(ctx: &Ctx) -> Result<PathBuf, String> {
     applied.map(|()| dir.join(MANAGER_EXE))
 }
 
+/// Update now on macOS and Linux; returns what to start.
+#[cfg(target_os = "macos")]
+fn apply_elsewhere(_: &Ctx, target: &UpdateTarget, got: &Downloaded) -> Result<PathBuf, String> {
+    use cartouche_core::mac_update::{self, tools};
+    let UpdateTarget::App(bundle) = target else {
+        return Err("Update now on macOS replaces Cartouche.app.".into());
+    };
+    mac_update::apply(
+        bundle,
+        &got.zip,
+        &got.version,
+        &tools::unzip,
+        &tools::verify,
+    )?;
+    Ok(bundle.clone())
+}
+
+/// Update now on macOS and Linux; returns what to start.
+#[cfg(target_os = "linux")]
+fn apply_elsewhere(ctx: &Ctx, target: &UpdateTarget, got: &Downloaded) -> Result<PathBuf, String> {
+    use cartouche_core::deb_update::{self, tools};
+    if *target != UpdateTarget::Deb {
+        return Err("Update now on Linux installs the .deb.".into());
+    }
+    deb_update::apply(
+        &got.zip,
+        &got.version,
+        &got.sha256,
+        &tools::read_fields,
+        &tools::run,
+    )?;
+    Ok(ctx.app_dir.join("cartouche-manager"))
+}
+
+#[cfg(windows)]
+fn apply_elsewhere(_: &Ctx, _: &UpdateTarget, _: &Downloaded) -> Result<PathBuf, String> {
+    Err("Update now on Windows replaces the manager's folder.".into())
+}
+
 /// The update was applied but the new manager did not start.
 pub(crate) fn restart_failed(e: impl std::fmt::Display) -> String {
     format!(
@@ -923,8 +1012,12 @@ pub(crate) fn restart_failed(e: impl std::fmt::Display) -> String {
 /// in the manager the single-instance plugin keeps, before any command.
 pub fn recover_at_start(ctx: &Ctx) {
     let _ = std::fs::remove_dir_all(ctx.state.root().join("update"));
-    // Update now is Windows only: elsewhere there is nothing to recover, and
-    // probing would write inside the signed macOS app. Tests act as Windows.
+    // On macOS an interrupted swap leaves folders beside the app, never in
+    // it; the folder probe below would write inside the signed app. Linux's
+    // apt has nothing to recover. Tests act as Windows.
+    if let Ok(UpdateTarget::App(bundle)) = update_target(ctx) {
+        cartouche_core::mac_update::clean_leftovers(&bundle);
+    }
     if !(cfg!(windows) || cfg!(test)) || !(ctx.writable)(&ctx.app_dir) {
         return;
     }
@@ -2089,6 +2182,7 @@ mod tests {
             updating: Default::default(),
             writable: Box::new(|_: &Path| true),
             translocated: false,
+            from_deb: false,
             companion_root: Some(w._tmp.path().join("companions")),
         }
     }
@@ -2417,7 +2511,7 @@ mod tests {
             cartouche_core::listing::Companion {
                 download: "https://github.com/x/hello/releases/download/v1.1/tool.zip".into(),
                 sha256: hex.into(),
-                platform: cartouche_core::listing::COMPANION_PLATFORM.into(),
+                platform: cartouche_core::listing::companion_platforms_here()[0].into(),
             },
             packages::OfferState::Offer,
         ));
@@ -2763,7 +2857,7 @@ mod tests {
         let program = cartouche_core::listing::Companion {
             download: "https://github.com/x/hello/releases/download/v1.1/tool.zip".into(),
             sha256: hex.clone(),
-            platform: cartouche_core::listing::COMPANION_PLATFORM.into(),
+            platform: cartouche_core::listing::companion_platforms_here()[0].into(),
         };
         c.latest = Arc::new(move |_: &ModSource| {
             Ok(ReleaseInfo {
@@ -3465,10 +3559,12 @@ mod tests {
         let w = world();
         let mut c = ctx(&w);
         let here = cartouche_core::platform::current();
-        let elsewhere = cartouche_core::platform::ALL
-            .iter()
-            .find(|p| **p != here)
-            .unwrap();
+        let others: Vec<&str> = cartouche_core::platform::ALL
+            .into_iter()
+            .filter(|p| *p != here)
+            .collect();
+        let elsewhere = others[0];
+        let (one, two) = (others[0], others[1]);
         c.list_base = list_folder(
             &w,
             &format!(
@@ -3478,7 +3574,9 @@ mod tests {
               {{"app":"wonderdraft","id":"b","name":"B","author":"y","description":"e",
                "repo":"y/b","listed":"2026-12-11","platforms":["{here}"]}},
               {{"app":"wonderdraft","id":"c","name":"C","author":"z","description":"f",
-               "repo":"z/c","listed":"2026-12-12","platforms":["{elsewhere}"]}}]}}"#
+               "repo":"z/c","listed":"2026-12-12","platforms":["{elsewhere}"]}},
+              {{"app":"wonderdraft","id":"d","name":"D","author":"z","description":"g",
+               "repo":"z/d","listed":"2026-12-13","platforms":["{two}","{one}"]}}]}}"#
             ),
             NO_BLOCKS,
         );
@@ -3488,10 +3586,23 @@ mod tests {
             .iter()
             .map(|e| (e.id.as_str(), e.elsewhere.as_deref()))
             .collect();
-        let label = cartouche_core::platform::label(&[elsewhere.to_string()]);
+        // Not only "Windows only": whichever systems the entry names, in
+        // display order (Windows, macOS, Linux).
+        let names = |p: &str| match p {
+            "windows" => "Windows",
+            "macos" => "macOS",
+            _ => "Linux",
+        };
+        let label = format!("{} only", names(elsewhere));
+        let both = format!("{} and {} only", names(one), names(two));
         assert_eq!(
             shown,
-            [("a", None), ("b", None), ("c", Some(label.as_str()))]
+            [
+                ("a", None),
+                ("b", None),
+                ("c", Some(label.as_str())),
+                ("d", Some(both.as_str()))
+            ]
         );
     }
 
@@ -3754,7 +3865,7 @@ mod tests {
             r#"{"format":1,"version":"99.0.0"}"#,
         )
         .unwrap();
-        let found = app_update(&base).unwrap();
+        let found = app_update(&base, true).unwrap();
         assert_eq!(found.current, env!("CARGO_PKG_VERSION"));
         assert_eq!(found.available.as_deref(), Some("99.0.0"));
         fs::write(
@@ -3765,9 +3876,9 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(app_update(&base).unwrap().available, None);
+        assert_eq!(app_update(&base, true).unwrap().available, None);
         fs::remove_file(dir.join("latest.json")).unwrap();
-        assert!(app_update(&base).is_err());
+        assert!(app_update(&base, true).is_err());
     }
 
     #[test]
@@ -4482,13 +4593,40 @@ mod tests {
         fs::read_to_string(c.app_dir.join("cartouche-manager.exe")).unwrap()
     }
 
+    /// Outside Windows, Update now needs an installed Cartouche: the app on
+    /// macOS (not a translocated copy), the `.deb`'s `/usr/bin` on Linux.
     #[cfg(not(windows))]
     #[test]
-    fn update_now_is_refused_outside_windows() {
+    fn update_now_needs_an_installed_cartouche() {
         let w = world();
-        let c = ctx(&w);
+        let mut c = ctx(&w);
         assert!(begin_app_update(&c).unwrap_err().contains("release page"));
         assert!(apply_app_update(&c).unwrap_err().contains("release page"));
+        if cfg!(target_os = "macos") {
+            let app = PathBuf::from("/Applications/Cartouche.app");
+            c.app_dir = app.join("Contents/MacOS");
+            assert_eq!(update_target(&c), Ok(UpdateTarget::App(app)));
+        } else {
+            c.app_dir = PathBuf::from("/usr/bin");
+            assert!(
+                update_target(&c).is_err(),
+                "in /usr/bin but not installed by dpkg"
+            );
+            c.from_deb = true;
+            assert_eq!(update_target(&c), Ok(UpdateTarget::Deb));
+        }
+        assert!(
+            apply_app_update(&c)
+                .unwrap_err()
+                .contains("Download the update first"),
+            "with a target, only the missing download stops it"
+        );
+        if cfg!(target_os = "macos") {
+            c.translocated = true;
+            assert!(update_target(&c)
+                .unwrap_err()
+                .contains("Move Cartouche to Applications"));
+        }
     }
 
     // Update now is Windows-only (the release zip is the Windows build).

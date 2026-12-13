@@ -14,7 +14,8 @@ Ubuntu 24.04 under WSL2; other distributions are not tested yet.
    Cartouche says it can't write there, run once:
    sudo chown "$USER" /opt/Wonderdraft
    (the folder only; Wonderdraft's files stay as they are). Cartouche
-   never asks for root itself.
+   asks for root only for Update now, through pkexec, to install its own
+   new package.
 4. Open Cartouche (from your applications menu, or cartouche-manager in a
    terminal). It offers /opt/Wonderdraft; press Install loader. It adds one
    file, override.cfg, beside Wonderdraft and changes no program file.
@@ -26,8 +27,11 @@ appear (a taskbar icon but no window), WSL is placing it off your screen.
 Run wsl --shutdown in Windows from inside the Remote Desktop session, then
 open Cartouche again. It can happen again for the next window.
 
-Updating: when Cartouche says a newer version is out, download the new
-.deb from the release page and install it the same way.
+Updating: when Cartouche says a newer version is out, press Update now.
+It downloads the new .deb, checks it against the release's SHA256SUMS and
+installs it with pkexec, which asks for your password, then restarts
+Cartouche. Or download the .deb from the release page and install it the
+same way as the first time.
 
 Back to plain Wonderdraft: close Wonderdraft, then press Uninstall in
 Cartouche. Removing Cartouche (sudo apt remove cartouche) does not remove

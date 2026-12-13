@@ -17,6 +17,7 @@ version, CHANGELOG.md has a `## X.Y.Z` heading, and the tag (if given) is
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import subprocess
 import sys
@@ -242,6 +243,38 @@ def smoke(zip_path: Path, version: str, run=run_program) -> list[str]:
     return problems
 
 
+def release_files(version: str) -> list[str]:
+    """Each system's Update now file, named as `self_update::asset_name`
+    names it."""
+    return [
+        f"cartouche-{version}-windows-x64.zip",
+        f"cartouche-{version}-macos-universal.zip",
+        f"cartouche-{version}-linux-amd64.deb",
+    ]
+
+
+def sums_problems(folder: Path, version: str) -> list[str]:
+    """Problems with a release's downloads in `folder`: `SHA256SUMS` must
+    list each system's Update now file (Update now refuses a file it has no
+    line for), and every line must match its file there."""
+    sums = folder / "SHA256SUMS"
+    if not sums.is_file():
+        return [f"no SHA256SUMS in {folder}"]
+    listed: dict[str, str] = {}
+    for line in sums.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            listed[parts[1].lstrip("*")] = parts[0].lower()
+    problems = [f"SHA256SUMS has no line for {name}" for name in release_files(version) if name not in listed]
+    for name, want in listed.items():
+        path = folder / name
+        if not path.is_file():
+            problems.append(f"{name} is listed but not in {folder}")
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != want:
+            problems.append(f"{name} does not match its line in SHA256SUMS")
+    return problems
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -252,12 +285,21 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("notes")
     smoke_cmd = sub.add_parser("smoke")
     smoke_cmd.add_argument("zip", type=Path)
+    sums_cmd = sub.add_parser("sums", help="check a draft's downloads against SHA256SUMS")
+    sums_cmd.add_argument("folder", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.command == "check":
             print(f"version {check_versions(ROOT, args.tag)} ok")
         elif args.command == "notes":
             print(notes_from((ROOT / CHANGELOG).read_text(encoding="utf-8"), check_versions(ROOT)))
+        elif args.command == "sums":
+            problems = sums_problems(args.folder, check_versions(ROOT))
+            for problem in problems:
+                print(f"sums: {problem}")
+            if problems:
+                return 1
+            print("sums: every system's file is listed and matches")
         elif args.command == "smoke":
             problems = smoke(args.zip, check_versions(ROOT))
             if sys.platform != "win32":

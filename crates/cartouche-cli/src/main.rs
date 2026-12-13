@@ -709,7 +709,7 @@ fn check_listing(repo: &str, id: Option<&str>, platforms: Option<&[String]>) -> 
                 "{repo}: listing checks passed for {} {}.",
                 passed.id, passed.version
             );
-            if let Some((hash, url)) = &passed.companion {
+            for (hash, url) in &passed.companions {
                 println!("companion: {hash} {url}");
             }
             Ok(())

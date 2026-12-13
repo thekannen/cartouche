@@ -248,3 +248,38 @@ class SmokeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SumsTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = pathlib.Path(tmp.name)
+
+    def write(self, names, skip_line=()):
+        import hashlib
+        lines = []
+        for name in names:
+            (self.folder / name).write_bytes(name.encode())
+            if name not in skip_line:
+                lines.append(f"{hashlib.sha256(name.encode()).hexdigest()}  {name}")
+        (self.folder / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def test_every_system_listed_and_matching(self):
+        self.write(release.release_files("1.2.1") + ["cartouche-linux-x64"])
+        self.assertEqual(release.sums_problems(self.folder, "1.2.1"), [])
+
+    def test_a_missing_mac_line_is_reported(self):
+        names = release.release_files("1.2.1")
+        self.write(names, skip_line=[names[1]])
+        problems = release.sums_problems(self.folder, "1.2.1")
+        self.assertEqual(problems, [f"SHA256SUMS has no line for {names[1]}"])
+
+    def test_a_changed_file_is_reported(self):
+        self.write(release.release_files("1.2.1"))
+        (self.folder / release.release_files("1.2.1")[2]).write_bytes(b"other")
+        self.assertIn("does not match", release.sums_problems(self.folder, "1.2.1")[0])
+
+    def test_no_sums_file(self):
+        self.assertIn("no SHA256SUMS", release.sums_problems(self.folder, "1.2.1")[0])
+

@@ -20,8 +20,9 @@ use url::Url;
 pub struct Passed {
     pub id: String,
     pub version: String,
-    /// The release's companion: its `hash_key` and download address.
-    pub companion: Option<(String, Url)>,
+    /// The release's companion builds: each one's `hash_key` and download
+    /// address, in the release's order.
+    pub companions: Vec<(String, Url)>,
 }
 
 /// Where the release comes from: GitHub, or (debug builds only, for tests)
@@ -123,12 +124,12 @@ pub fn check_listing(
         release.manifest.platforms.as_deref(),
     ));
 
-    let mut companion = None;
-    if let Some(c) = &release.companion {
+    let mut companions = Vec::new();
+    for c in &release.companions {
         // A companion that `check_release_manifest` refused is reported there.
         if let (Ok(url), Ok(hex)) = (check_companion(repo, c), c.sha256_hex()) {
             match fetch_companion(&source, &url, &hex) {
-                Ok(()) => companion = Some((hash_key(&hex), url)),
+                Ok(()) => companions.push((hash_key(&hex), url)),
                 Err(e) => problems.push(e),
             }
         }
@@ -141,11 +142,21 @@ pub fn check_listing(
         Ok(Passed {
             id: release.manifest.id,
             version: release.manifest.version,
-            companion,
+            companions,
         })
     } else {
         Err(problems)
     }
+}
+
+/// An offline release folder's copy of a companion: the file named as the
+/// download's last path segment, else `companion.zip`.
+fn offline_companion(dir: &Path, url: &Url) -> PathBuf {
+    url.path_segments()
+        .and_then(|mut s| s.next_back())
+        .map(|name| dir.join(name))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| dir.join("companion.zip"))
 }
 
 /// Fetches the companion's ZIP, checks its sha256 against `hex` and that it
@@ -154,7 +165,7 @@ fn fetch_companion(source: &Source, url: &Url, hex: &str) -> Result<(), String> 
     let mut bytes = Vec::new();
     let from: Box<dyn Read> = match source {
         Source::Offline(dir) => Box::new(
-            std::fs::File::open(dir.join("companion.zip"))
+            std::fs::File::open(offline_companion(dir, url))
                 .map_err(|e| format!("Couldn't read the companion ({url}): {e}"))?,
         ),
         Source::Github(client) => Box::new(

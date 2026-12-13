@@ -8,8 +8,9 @@ release from that release's acceptance tests.
 - **Windows, macOS and Linux.**
   - **Linux: a `.deb` only,** for 64-bit Debian-based systems, with
     Wonderdraft in a folder you own (usually `/opt/Wonderdraft`). Cartouche
-    never asks for root: if it can't write beside Wonderdraft it changes
-    nothing and shows the `chown` command to run. No Flatpak, Snap or
+    asks for root only for Update now (pkexec, to install its own `.deb`):
+    if it can't write beside Wonderdraft it changes nothing and shows the
+    `chown` command to run. No Flatpak, Snap or
     AppImage.
   - **macOS: start Wonderdraft from Cartouche.** On Windows the loader
     starts from a settings file beside Wonderdraft's program. On macOS that
@@ -23,23 +24,26 @@ release from that release's acceptance tests.
     not Cartouche: run `wsl --shutdown` from inside the Remote Desktop
     session, then open Cartouche again. You may need to do this again
     before each new window.
-  - **macOS and Linux: no Update now.** The banner links to the release
-    page; replace Cartouche.app, or install the new `.deb`, to update.
-- **Companion programs are Windows only.** A companion is offered only for
-  mods installed from the community list, only when the list has approved
-  it, and only if it is made for `windows-x64`. A mod you install from a
-  ZIP or a pasted link gets no companion. **Program folder** is in
+- **Companion programs only where their author builds them.** A companion
+  is offered only for mods installed from the community list, only when the
+  list has approved it, and only if the mod's release has a build for your
+  computer (`windows-x64`, `linux-x64`, or a Mac build). A mod you install
+  from a ZIP or a pasted link gets no companion. **Program folder** is in
   the installed mod's details; the list's rows in **Browse** don't have it.
 - **Not code-signed on Windows.** Windows SmartScreen may warn about an
   unknown publisher. Check the zip against `SHA256SUMS` on the release page.
   The Mac app is signed and notarized.
 - **Updates on request.** The manager says when a newer Cartouche is out.
-  On Windows, **Update now** downloads it, replaces Cartouche's files and restarts it;
-  nothing is downloaded or changed until you press it. An update cut off
-  part-way is put back at the next start, or at the next update when the
-  folder needs administrator rights (see INSTALL.txt). The manual way (close
-  Cartouche, unzip the new release over the old one, start the manager)
-  still works. The loader
+  **Update now** downloads it, replaces Cartouche and restarts it;
+  nothing is downloaded or changed until you press it. On Windows an update
+  cut off part-way is put back at the next start, or at the next update
+  when the folder needs administrator rights (see INSTALL.txt). On macOS it
+  replaces Cartouche.app, which must be in a folder you can change, such as
+  Applications. On Linux it installs the new `.deb` with pkexec, which asks
+  for your password, and works only for Cartouche installed from the
+  `.deb`. Once the new version is in place the old one is gone: there is
+  no automatic way back. The manual way (the new release from the release
+  page) still works. The loader
   updates itself once Wonderdraft is closed.
 - **Mods are not sandboxed.** They run inside Wonderdraft with full access
   to your computer (see SECURITY.md).
@@ -92,3 +96,6 @@ one you have.
 - Linux on a desktop computer rather than WSL2, and distributions other than
   Ubuntu 24.04.
 - On Linux: Cartouche's applications-menu entry and the update banner.
+- **Update now on macOS and Linux** from a real release: the checks ran
+  against the signed 1.2.0 Mac app and in tests, but no installed
+  Cartouche has yet updated itself this way.

@@ -594,6 +594,58 @@ fn check_listing_refuses_a_malformed_companion() {
     assert!(!said.contains("companion: sha256:"), "{said}");
 }
 
+/// A release with a Windows build in `companion` and a Linux build in
+/// `companions`: both are fetched (by file name, offline) and printed.
+#[cfg(debug_assertions)]
+#[test]
+fn check_listing_prints_every_companion_build() {
+    use sha2::Digest;
+    let windows = a_zip();
+    let release = release_with_companion(&windows, None);
+    let linux = {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(
+            "tool",
+            zip::write::SimpleFileOptions::default().unix_permissions(0o755),
+        )
+        .unwrap();
+        zip.write_all(b"linux fixture").unwrap();
+        zip.finish().unwrap().into_inner()
+    };
+    let hex = |bytes: &[u8]| -> String {
+        sha2::Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let linux_download = "https://github.com/x/hello/releases/download/v1/hello-linux.zip";
+    fs::write(release.path().join("hello-linux.zip"), &linux).unwrap();
+    let path = release.path().join("mod.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["companions"] = serde_json::json!([
+        manifest["companion"].clone(),
+        {"download": linux_download, "sha256": hex(&linux), "platform": "linux-x64"},
+    ]);
+    fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let out = check_listing(release.path(), &["x/hello", "--id", "hello"]);
+    ok(&out);
+    let said = stdout(&out);
+    let lines: Vec<&str> = said
+        .lines()
+        .filter(|l| l.starts_with("companion: "))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            format!("companion: sha256:{} {COMPANION_DOWNLOAD}", hex(&windows)),
+            format!("companion: sha256:{} {linux_download}", hex(&linux)),
+        ],
+        "{said}"
+    );
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn check_listing_without_companion_prints_no_line() {

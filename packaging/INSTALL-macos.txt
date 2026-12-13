@@ -23,8 +23,12 @@ Release builds are signed and notarized. A test build that is not says
 that macOS cannot verify it: open it once with Control-click > Open, or
 allow it in System Settings > Privacy & Security.
 
-Updating: when Cartouche says a newer version is out, download it from the
-release page, quit Cartouche and replace Cartouche.app in Applications.
+Updating: when Cartouche says a newer version is out, press Update now. It
+downloads the new version, checks it against the release's SHA256SUMS and
+that Apple notarized it with the same signature, replaces Cartouche.app
+and restarts it. This needs Cartouche.app in a folder you can change, such
+as Applications. Or download it from the release page, quit Cartouche and
+replace Cartouche.app yourself.
 
 Back to plain Wonderdraft: press Uninstall in Cartouche, then open
 Wonderdraft as usual. Your mods and their data stay in ~/.cartouche.

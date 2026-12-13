@@ -84,15 +84,34 @@ files.
 ## A companion program
 
 A mod may come with one separate program, such as a helper that runs next
-to Wonderdraft. Add a `companion` object to the release `mod.json`:
+to Wonderdraft, built for one or more systems. List the builds in the
+release `mod.json`, one per platform:
 
 ```json
+"companions": [
+  {
+    "download": "https://github.com/someone/my-mod/releases/download/1.0.0/companion-windows-x64.zip",
+    "sha256": "<64 hex digits>",
+    "platform": "windows-x64"
+  },
+  {
+    "download": "https://github.com/someone/my-mod/releases/download/1.0.0/companion-linux-x64.zip",
+    "sha256": "<64 hex digits>",
+    "platform": "linux-x64"
+  }
+],
 "companion": {
   "download": "https://github.com/someone/my-mod/releases/download/1.0.0/companion-windows-x64.zip",
   "sha256": "<64 hex digits>",
   "platform": "windows-x64"
 }
 ```
+
+The platforms are `windows-x64`, `linux-x64`, `macos-arm64`, `macos-x64`
+and `macos-universal`. Cartouche 1.2.0 and earlier read only `companion`,
+so repeat your Windows build there to keep offering it to them. If your mod
+needs its program, set `platforms` in `mod.json` to the systems you build
+it for, so Browse shows the others which systems it's for.
 
 - It must be a ZIP in the same repository's release as the mod.
 - Cartouche offers it only to users who installed your mod from the
@@ -112,8 +131,8 @@ sets the rest: open source, no self-updating, and disclosure of anything
 the program sends.
 
 To check your release, run `cartouche check-listing owner/name --id my-mod`. It prints
-`companion: sha256:<hex> <url>`. See
-[mod.json](../reference/cartouche/mod-json.md) for the field.
+`companion: sha256:<hex> <url>` for each build. See
+[mod.json](../reference/cartouche/mod-json.md) for the fields.
 
 ## The community list
 
