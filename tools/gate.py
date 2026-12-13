@@ -23,6 +23,9 @@ import sys
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
+# The UI test files, named one by one: Node 22 takes a folder given to
+# --test as a module to run, not a place to look for tests.
+UI_TESTS = sorted(p.relative_to(REPO).as_posix() for p in (REPO / "manager/ui/tests").glob("*.test.ts"))
 
 # (name, argv, slow). With --godot, main() adds the fixture check. cargo test
 # is slow-flagged (compiles and runs the whole workspace), so --quick skips it;
@@ -32,6 +35,7 @@ CHECKS: list[tuple[str, list[str], bool]] = [
     ("tools-tests", [PYTHON, "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py"], False),
     ("gdscript", [PYTHON, "tools/check_gdscript.py"], False),
     ("guide", [PYTHON, "tools/build_llms.py", "--check"], False),
+    ("ui-tests", ["node", "--test", *UI_TESTS], False),
     ("cargo-fmt", ["cargo", "fmt", "--check"], False),
     ("cargo-clippy", ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], False),
     ("cargo-test", ["cargo", "test", "--workspace"], True),

@@ -91,6 +91,7 @@ Each outcome is one of: **started**, **forced**, **skipped:** *reason*, or
 ## Logs
 
 The loader writes to `loader.log` in the state folder
-(`%USERPROFILE%\.cartouche` on Windows): one line per mod outcome, plus one
+(`%USERPROFILE%\.cartouche` on Windows, `~/.cartouche` on macOS and
+Linux): one line per mod outcome, plus one
 per refused panel call. Your own `print()` output goes to Wonderdraft's
 standard output, which a **Run in Wonderdraft** development run captures.

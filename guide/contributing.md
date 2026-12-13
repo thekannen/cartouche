@@ -9,10 +9,12 @@ mark claims as verified (and how) or untested.
 
 ## What you need
 
-Windows, with:
+Windows, macOS or Linux, with:
 
 - [Rust](https://www.rust-lang.org/tools/install) (stable, with `cargo`).
 - [Node.js](https://nodejs.org/) and npm, for the manager's window.
+- On Linux, WebKitGTK 4.1 for the window (`libwebkit2gtk-4.1-dev` on
+  Ubuntu; the release workflow's `linux-deb` job lists every package).
 - Python 3.12 (what the release workflow uses), for the tools and the gate.
 - Optionally, a stock **Godot 3.0.6** executable, kept outside the
   repository, for the loader's fixture tests.
@@ -33,7 +35,13 @@ as its helper. Both end up in `target\release\`. Run the Tauri command from
 `manager\src-tauri`, since Tauri looks for its config below the current
 folder. Use `tauri dev` the same way while you work on the window.
 
-> **Note:** The manager runs the `cartouche.exe` beside it with
+The commands are shown for Windows. On macOS and Linux use `/` in paths;
+the programs have no `.exe`. On macOS the Tauri command also makes
+`Cartouche.app`, signed for your own Mac only;
+`python3 tools/package_macos.py` makes the universal, signed release zip.
+On Linux it also makes the `.deb`.
+
+> **Note:** On Windows, the manager runs the `cartouche.exe` beside it with
 > administrator rights to write `override.cfg`. Keep your build folder
 > private, so nothing else can replace that file.
 
@@ -126,5 +134,6 @@ or an absolute local folder:
 | `CARTOUCHE_LIST_URL` | Where the manager reads the community list (`mods.json`, `blocked.json`). |
 
 `CARTOUCHE_STATE_DIR` moves the whole state folder (by default
-`%USERPROFILE%\.cartouche`), for example to try the manager with a
+`%USERPROFILE%\.cartouche` on Windows, `~/.cartouche` on macOS and Linux),
+for example to try the manager with a
 throwaway setup.

@@ -31,6 +31,10 @@ pub struct ListEntry {
     pub description: String,
     pub repo: String,
     pub listed: String,
+    /// Optional: the systems the mod runs on, as its release `mod.json` says
+    /// (`platform`). None means every system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platforms: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -670,6 +674,30 @@ pub fn check_release(manifest: &[u8], zip: &[u8], repo: &str, id: Option<&str>) 
     problems
 }
 
+/// The list entry's `platforms` against the release `mod.json`'s: each well
+/// formed, and the same systems (order aside). `None` when they agree.
+pub fn platforms_problem(listed: Option<&[String]>, release: Option<&[String]>) -> Option<String> {
+    if let Some(problem) = listed.and_then(crate::platform::problem) {
+        return Some(format!("The list entry's {problem}."));
+    }
+    let same = match (listed, release) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.len() == b.len() && a.iter().all(|p| b.contains(p)),
+        _ => false,
+    };
+    let shown = |p: Option<&[String]>| match p {
+        Some(list) => list.join(", "),
+        None => "every system (no platforms field)".into(),
+    };
+    (!same).then(|| {
+        format!(
+            "The list entry says platforms {}, but the release mod.json says {}.",
+            shown(listed),
+            shown(release)
+        )
+    })
+}
+
 /// The checks that need only the release `mod.json`: it parses, names a
 /// download in `repo`'s releases and a well-formed `sha256`, and has the
 /// expected id. A ZIP should be fetched only when the release parsed and its
@@ -782,6 +810,44 @@ mod tests {
             blocked.blocked[0].reason,
             "Sent map files to a remote server."
         );
+    }
+
+    #[test]
+    fn platforms_in_a_list_entry_are_optional() {
+        let list = parse_list(LIST.as_bytes()).unwrap();
+        assert_eq!(list.mods[0].platforms, None);
+        // Written back without the field, as the list holds it.
+        let back = serde_json::to_string(&list.mods[0]).unwrap();
+        assert!(!back.contains("platforms"), "{back}");
+
+        let with = LIST.replace(
+            "\"app\": \"wonderdraft\",",
+            "\"app\": \"wonderdraft\", \"platforms\": [\"windows\"],",
+        );
+        let list = parse_list(with.as_bytes()).unwrap();
+        assert_eq!(list.mods[0].platforms, Some(vec!["windows".to_string()]));
+    }
+
+    #[test]
+    fn list_and_release_platforms_must_agree() {
+        let v = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (w, wl, lw) = (
+            v(&["windows"]),
+            v(&["windows", "linux"]),
+            v(&["linux", "windows"]),
+        );
+        assert_eq!(platforms_problem(None, None), None);
+        assert_eq!(platforms_problem(Some(&w), Some(&w)), None);
+        assert_eq!(platforms_problem(Some(&wl), Some(&lw)), None);
+        let said = platforms_problem(None, Some(&w)).unwrap();
+        assert!(
+            said.contains("every system") && said.contains("windows"),
+            "{said}"
+        );
+        assert!(platforms_problem(Some(&w), None).is_some());
+        assert!(platforms_problem(Some(&w), Some(&wl)).is_some());
+        let said = platforms_problem(Some(&v(&[])), Some(&w)).unwrap();
+        assert!(said.starts_with("The list entry's platforms"), "{said}");
     }
 
     #[test]

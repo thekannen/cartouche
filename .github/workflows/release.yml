@@ -4,9 +4,10 @@
 # check, scan and publish by hand.
 #
 # cartouche-release holds what a release page needs: the Windows zip, the
-# Linux command line (cartouche-linux-x64, which the community list's checks
-# download), latest.json (the version the manager's update check reads from
-# the newest release) and one SHA256SUMS for all three.
+# Linux .deb, the Linux command line (cartouche-linux-x64, which the
+# community list's checks download), latest.json (the version the manager's
+# update check reads from the newest release) and one SHA256SUMS for them
+# all. The Mac zip is made on a Mac (package_macos.py) and added by hand.
 #
 # Actions are pinned by commit; the tag each commit was is in its comment.
 name: Build release files
@@ -32,7 +33,7 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "20"
+          node-version: "24"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt, clippy
@@ -74,9 +75,47 @@ jobs:
           path: cartouche-*.zip
           retention-days: 14
 
-  # The command line only: the manager and the loader's helpers are Windows
-  # programs. Built on the same Ubuntu as the community list's checks run on,
-  # so the binary's system libraries (glibc, OpenSSL) match there.
+  # One universal Cartouche.app (Intel and Apple Silicon), signed ad hoc: this
+  # job has no Developer ID certificate, so the app is not notarized and
+  # macOS warns before opening it. The owner signs and notarizes release
+  # builds locally with tools/package_macos.py; signing here would need the
+  # certificate and a notary key as repository secrets (not set up). Its
+  # tests gate the release, but its zip is not a release file: the owner
+  # adds the notarized zip and its SHA256SUMS line to the draft by hand
+  # (releases.md).
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: rustfmt, clippy
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - name: Version
+        run: python tools/release.py check
+      - name: Test
+        run: cargo test --locked --workspace
+      - name: Build and package
+        run: |
+          cd manager/ui && npm ci && cd ../..
+          python tools/package_macos.py --identity -
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cartouche-macos-universal
+          path: |
+            dist/cartouche-*.zip
+            dist/SHA256SUMS
+          retention-days: 14
+
+  # The command line alone, for the community list's checks. Built on the
+  # same Ubuntu as those checks run on, so the binary's system libraries
+  # (glibc, OpenSSL) match there.
   linux-cli:
     runs-on: ubuntu-24.04
     steps:
@@ -100,15 +139,64 @@ jobs:
           path: cartouche-linux-x64
           retention-days: 14
 
-  release-files:
-    needs: [windows, linux-cli]
+  # The manager for Linux: a .deb (Tauri's bundler) with the helper beside
+  # it in /usr/bin. Its tests include the manager's unix tests.
+  linux-deb:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Version
+        run: python tools/release.py check
+      - name: Test
+        run: cargo test --locked --workspace
+      - name: Build
+        run: |
+          cd manager/ui && npm ci && cd ../src-tauri
+          ../ui/node_modules/.bin/tauri build --config tauri.sidecar.conf.json
+      - name: Package
+        run: |
+          v=$(python tools/release.py check | cut -d' ' -f2)
+          cp target/release/bundle/deb/*.deb "cartouche-$v-linux-amd64.deb"
+          # Tauri lists paths as usr/bin/..., dpkg-deb -b as ./usr/bin/...
+          files=$(dpkg-deb -c "cartouche-$v-linux-amd64.deb")
+          grep -qE ' (\./)?usr/bin/cartouche-manager$' <<< "$files"
+          grep -qE ' (\./)?usr/bin/cartouche$' <<< "$files"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cartouche-linux-deb
+          path: cartouche-*-linux-amd64.deb
+          retention-days: 14
+
+  release-files:
+    needs: [windows, linux-cli, linux-deb, macos]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # By name: the macos job's ad-hoc zip and its own SHA256SUMS must not
+      # end up among the release files.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          name: cartouche-windows-x64
           path: out
-          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cartouche-linux-x64
+          path: out
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cartouche-linux-deb
+          path: out
       # The version the Windows job packaged, checked as the manager checks it.
       - name: latest.json
         run: |
@@ -121,7 +209,7 @@ jobs:
       - name: SHA256SUMS
         working-directory: out
         run: |
-          sha256sum cartouche-*.zip cartouche-linux-x64 latest.json > SHA256SUMS
+          sha256sum cartouche-*.zip cartouche-*.deb cartouche-linux-x64 latest.json > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

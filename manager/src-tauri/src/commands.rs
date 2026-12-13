@@ -16,6 +16,7 @@ use cartouche_core::install::{
     self, InstallError, InstallOpts, OverrideState, OverrideWritten, Target,
 };
 use cartouche_core::last_run::{self, LastRun};
+use cartouche_core::launch;
 use cartouche_core::listing::{self as core_listing, ModSource, Newer};
 use cartouche_core::plan::{self, ModRow, Plan, RowStatus};
 use cartouche_core::remove;
@@ -49,7 +50,8 @@ pub struct Ctx {
     /// Godot project (the fixture), as `cartouche --exe`.
     pub exe_override: Option<PathBuf>,
     /// Offered on first run: `C:\Program Files\Wonderdraft` when
-    /// `Wonderdraft.exe` is there (file names only).
+    /// `Wonderdraft.exe` is there, or on macOS `/Applications/Wonderdraft.app`
+    /// when it is a Wonderdraft app (file names only).
     pub default_dir: Option<PathBuf>,
     pub running: Box<dyn Fn() -> bool + Send + Sync>,
     pub write_override: Box<WriteOverride>,
@@ -80,6 +82,8 @@ pub struct Ctx {
     pub updating: AtomicBool,
     /// Can this process write in a folder (`self_update::writable`)?
     pub writable: Box<dyn Fn(&Path) -> bool + Send + Sync>,
+    /// macOS runs this manager from a temporary copy (App Translocation).
+    pub translocated: bool,
     /// Where companion programs are kept (`companion::companion_root`);
     /// `None` when no usable folder exists, so none can be removed.
     pub companion_root: Option<PathBuf>,
@@ -166,6 +170,14 @@ pub struct Overview {
     pub last_run: Option<LastRun>,
     /// What the last install or uninstall did.
     pub notice: Option<String>,
+    /// A macOS app: Wonderdraft loads Cartouche only when Cartouche starts
+    /// it (opening it from the Dock or Finder starts it plain).
+    pub start_needed: bool,
+    /// `start_wonderdraft` can start it: Wonderdraft is chosen and its
+    /// executable is there.
+    pub can_start: bool,
+    /// Wonderdraft is running now.
+    pub running: bool,
     /// `set_enabled` (or `force`) changed nothing: show the first-use notice,
     /// then `accept_notice` and ask again.
     pub needs_notice: bool,
@@ -187,11 +199,7 @@ impl Ctx {
         let exe_override = std::env::var_os("CARTOUCHE_EXE")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute());
-        let program_files = PathBuf::from(r"C:\Program Files\Wonderdraft");
-        let default_dir = program_files
-            .join("Wonderdraft.exe")
-            .is_file()
-            .then_some(program_files);
+        let default_dir = default_install_dir();
         Ok(Ctx {
             state,
             exe_override,
@@ -203,7 +211,7 @@ impl Ctx {
             uninstall: Box::new(|d: &Path, s: &StateDir| install::uninstall(d, s, true)),
             elevate: Box::new(elevate::run_elevated),
             open: Box::new(explore),
-            launch: Box::new(launch),
+            launch: Box::new(start_program),
             discard: Box::new(recycle),
             list_base: listing::list_base(),
             latest: Arc::new(packages::latest_release),
@@ -214,9 +222,73 @@ impl Ctx {
             start_notice: Default::default(),
             updating: Default::default(),
             writable: Box::new(self_update::writable),
+            translocated: std::env::current_exe().is_ok_and(|exe| translocated(&exe)),
             companion_root: cartouche_core::companion::companion_root().ok(),
         })
     }
+}
+
+/// Is `exe` inside a copy macOS made to run a downloaded app in place
+/// (App Translocation)? Such a copy is read-only and goes away, so the path
+/// the manager registers for Wonderdraft's Manage Mods… would go with it.
+pub fn translocated(exe: &Path) -> bool {
+    exe.components()
+        .any(|c| c.as_os_str() == "AppTranslocation")
+}
+
+const TRANSLOCATED: &str =
+    "Move Cartouche to Applications, then open it from there: macOS is running \
+     it from a temporary copy, so Wonderdraft's Manage Mods… could not find it later.";
+
+/// Where Wonderdraft usually is: `C:\Program Files\Wonderdraft` on
+/// Windows, `/Applications/Wonderdraft.app` on macOS; `None` when it is not
+/// there.
+fn default_install_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        let app = PathBuf::from("/Applications/Wonderdraft.app");
+        return matches!(install::describe_target(&app), Ok(Target::MacApp { .. })).then_some(app);
+    }
+    if cfg!(target_os = "linux") {
+        // Where Wonderdraft's .deb installs it, and its ZIP says to put it.
+        return wonderdraft_at(PathBuf::from("/opt/Wonderdraft"));
+    }
+    let program_files = PathBuf::from(r"C:\Program Files\Wonderdraft");
+    program_files
+        .join("Wonderdraft.exe")
+        .is_file()
+        .then_some(program_files)
+}
+
+/// `dir`, if it is a Wonderdraft folder (an executable and its pack).
+fn wonderdraft_at(dir: PathBuf) -> Option<PathBuf> {
+    matches!(
+        install::describe_target(&dir),
+        Ok(Target::Wonderdraft { .. })
+    )
+    .then_some(dir)
+}
+
+/// The program that shows a file or folder: Explorer on Windows, `open` on
+/// macOS, `xdg-open` elsewhere.
+const OPENER: &str = if cfg!(windows) {
+    "explorer"
+} else if cfg!(target_os = "macos") {
+    "open"
+} else {
+    "xdg-open"
+};
+
+/// Starts `command` without waiting for it, and collects its exit on a
+/// thread. Unix keeps an exited child as a zombie until its parent collects
+/// it, and a zombie still counts as running for the restart helper's check:
+/// Wonderdraft started from the window never seemed to quit (seen live on
+/// macOS, 2026-12-12).
+fn spawn_reaped(command: &mut std::process::Command) -> std::io::Result<()> {
+    let mut child = command.spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 /// The folder of the running manager.
@@ -262,21 +334,41 @@ fn open_url(url: &str) -> Result<(), String> {
     }
 }
 
+/// macOS and Linux: `open` (or `xdg-open`) gets the checked address as one
+/// argument; no shell is involved.
 #[cfg(not(windows))]
 fn open_url(url: &str) -> Result<(), String> {
-    Err(format!(
-        "Cannot open {url}: the manager runs on Windows only."
-    ))
+    let url = cartouche_core::net::https_url(url)?;
+    spawn_reaped(std::process::Command::new(OPENER).arg(url.as_str()))
+        .map_err(|e| format!("Cannot open {url}: {e}"))
 }
 
-/// Starts `exe` in `dir`, detached: Wonderdraft keeps running when the
-/// manager closes.
-fn launch(exe: &Path, dir: &Path) -> Result<(), String> {
-    std::process::Command::new(exe)
-        .current_dir(dir)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Cannot start {}: {e}", exe.display()))
+/// Starts Wonderdraft from `exe` the way that loads Cartouche
+/// (`launch::command`: in the executable's folder, and for an installed
+/// macOS app with `--main-pack`), detached: it keeps running when the
+/// manager closes. Its exit is collected (`spawn_reaped`).
+/// What to ask for when no Wonderdraft is chosen yet: on Windows its folder,
+/// on macOS the app.
+const CHOOSE_FIRST: &str = if cfg!(target_os = "macos") {
+    "Choose Wonderdraft first."
+} else {
+    "Choose the Wonderdraft folder first."
+};
+
+/// The folder Wonderdraft starts in: the install folder `dir` (for a stand-in
+/// Godot project, the project), or for a macOS app its executable's folder.
+fn working_dir(exe: &Path, dir: &Path) -> PathBuf {
+    match exe.parent() {
+        Some(folder) if launch::in_mac_app(exe) => folder.to_path_buf(),
+        _ => dir.to_path_buf(),
+    }
+}
+
+fn start_program(exe: &Path, dir: &Path) -> Result<(), String> {
+    let state = StateDir::resolve().map_err(|e| e.to_string())?;
+    let mut command = launch::command(exe, &state);
+    command.current_dir(working_dir(exe, dir));
+    spawn_reaped(&mut command).map_err(|e| format!("Cannot start {}: {e}", exe.display()))
 }
 
 /// Moves a file or folder to the Recycle Bin.
@@ -293,11 +385,8 @@ fn explore(path: &Path) -> Result<(), String> {
     if text.starts_with("https://") {
         return open_url(&text);
     }
-    std::process::Command::new("explorer")
-        .arg(path)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Cannot start Explorer: {e}"))
+    spawn_reaped(std::process::Command::new(OPENER).arg(path))
+        .map_err(|e| format!("Cannot start {OPENER}: {e}"))
 }
 
 fn text(e: impl std::fmt::Display) -> String {
@@ -343,7 +432,7 @@ fn known_exe(ctx: &Ctx, settings: &Settings) -> Option<PathBuf> {
         .as_deref()
         .map(install::describe_target)
     {
-        Some(Ok(Target::Wonderdraft { exe })) => Some(exe),
+        Some(Ok(target)) => target.exe().map(Path::to_path_buf),
         _ => None,
     }
 }
@@ -354,9 +443,9 @@ fn current_fingerprint(ctx: &Ctx, settings: &Settings) -> Option<Fingerprint> {
 
 fn need_fingerprint(ctx: &Ctx, settings: &Settings) -> Result<Fingerprint, String> {
     match known_exe(ctx, settings) {
-        None => Err(
-            "No Wonderdraft executable is known yet: choose the Wonderdraft folder first.".into(),
-        ),
+        None => Err(format!(
+            "No Wonderdraft executable is known yet. {CHOOSE_FIRST}"
+        )),
         Some(exe) => {
             fingerprint::of(&exe).map_err(|e| format!("Cannot read {}: {e}", exe.display()))
         }
@@ -497,19 +586,25 @@ pub fn overview(ctx: &Ctx) -> Answer {
     let mut refusal = None;
     let mut target = None;
     let mut loader = LoaderState::Absent;
+    let mut start_needed = false;
     if let Some(dir) = &settings.install_dir {
         match install::describe_target(dir) {
             Ok(Target::Wonderdraft { .. }) => target = Some("Wonderdraft".to_string()),
             Ok(Target::GodotProject { .. }) => target = Some("Godot project".to_string()),
+            Ok(Target::MacApp { .. }) => {
+                target = Some("Wonderdraft (macOS app)".to_string());
+                start_needed = true;
+            }
             Err(e) => refusal = Some(e.to_string()),
         }
-        match install::read_override(dir) {
+        let folder = install::override_dir(dir, &ctx.state);
+        match install::read_override(&folder) {
             Ok(OverrideState::Absent) => {}
             Ok(OverrideState::Ours) => loader = LoaderState::Ours,
             Ok(OverrideState::Foreign { head }) => {
                 refusal = Some(
                     InstallError::Foreign {
-                        path: dir.clone(),
+                        path: folder.clone(),
                         head: head.clone(),
                     }
                     .to_string(),
@@ -519,6 +614,8 @@ pub fn overview(ctx: &Ctx) -> Answer {
             Err(e) => refusal = Some(format!("Cannot read override.cfg: {e}")),
         }
     }
+    let can_start = settings.install_dir.is_some()
+        && known_exe(ctx, &settings).is_some_and(|exe| exe.is_file());
     let fp = current_fingerprint(ctx, &settings);
     // A failed write here must not stop the window drawing: say so instead.
     let mut notice = refresh_loader(ctx, &settings, &loader);
@@ -545,6 +642,9 @@ pub fn overview(ctx: &Ctx) -> Answer {
                 ),
             );
         }
+    }
+    if ctx.translocated {
+        notice = join_notice(notice, TRANSLOCATED.to_string());
     }
     for said in tend_companions(ctx, &mut settings) {
         notice = join_notice(notice, said);
@@ -608,6 +708,9 @@ pub fn overview(ctx: &Ctx) -> Answer {
         rows,
         last_run: last,
         notice,
+        start_needed,
+        can_start,
+        running: (ctx.running)(),
         needs_notice: false,
     })
 }
@@ -697,12 +800,19 @@ pub fn open_release(ctx: &Ctx, version: &str) -> Result<(), String> {
 }
 
 const UPDATE_RUNNING: &str = "An update is already in progress.";
+const NOT_HERE: &str =
+    "Update now installs the Windows build. On this system, get the new version from the release page.";
 const MANAGER_EXE: &str = "cartouche-manager.exe";
 
 /// Starts Update now's download: refused while one runs. Returns where
 /// from and the folder to save into; the caller downloads without the
 /// context held, then calls [`finish_app_update`].
 pub fn begin_app_update(ctx: &Ctx) -> Result<(ListBase, PathBuf), String> {
+    // The release zip is the Windows build: unpacked into a macOS app it would
+    // break the app and its signature.
+    if !cfg!(windows) {
+        return Err(NOT_HERE.to_string());
+    }
     if ctx
         .updating
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -755,6 +865,9 @@ pub(crate) fn update_declined(app_dir: &Path) -> String {
 /// `cartouche.exe`). Returns the manager to start. The download is used
 /// once: after a failure, Update now downloads again.
 pub fn apply_app_update(ctx: &Ctx) -> Result<PathBuf, String> {
+    if !cfg!(windows) {
+        return Err(NOT_HERE.to_string());
+    }
     if ctx.updating.load(Ordering::SeqCst) {
         return Err(UPDATE_RUNNING.to_string());
     }
@@ -810,7 +923,9 @@ pub(crate) fn restart_failed(e: impl std::fmt::Display) -> String {
 /// in the manager the single-instance plugin keeps, before any command.
 pub fn recover_at_start(ctx: &Ctx) {
     let _ = std::fs::remove_dir_all(ctx.state.root().join("update"));
-    if !(ctx.writable)(&ctx.app_dir) {
+    // Update now is Windows only: elsewhere there is nothing to recover, and
+    // probing would write inside the signed macOS app. Tests act as Windows.
+    if !(cfg!(windows) || cfg!(test)) || !(ctx.writable)(&ctx.app_dir) {
         return;
     }
     let said = match self_update::recover(&ctx.app_dir) {
@@ -1016,6 +1131,9 @@ pub struct BrowseEntry {
     /// `None` when the stats don't name this mod.
     pub stars: Option<u64>,
     pub downloads: Option<u64>,
+    /// "Windows only" when the list says the mod doesn't run on this
+    /// computer; `None` when it does (or the list says nothing).
+    pub elsewhere: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1049,6 +1167,11 @@ pub fn browse_with(ctx: &Ctx, refreshed: Refresh) -> Result<BrowseView, String> 
                         listed: e.listed.clone(),
                         stars: counts.map(|c| c.stars),
                         downloads: counts.map(|c| c.downloads),
+                        elsewhere: e
+                            .platforms
+                            .as_deref()
+                            .filter(|p| !cartouche_core::platform::runs_here(Some(p)))
+                            .map(cartouche_core::platform::label),
                     }
                 })
                 .collect()
@@ -1270,8 +1393,7 @@ fn remove_companion(ctx: &Ctx, settings: &mut Settings, id: &str) -> Option<Stri
 fn exe_for(ctx: &Ctx, target: &Target) -> Option<PathBuf> {
     match (&ctx.exe_override, target) {
         (Some(exe), _) => Some(absolute(exe)),
-        (None, Target::Wonderdraft { exe }) => Some(exe.clone()),
-        (None, Target::GodotProject { .. }) => None,
+        (None, target) => target.exe().map(Path::to_path_buf),
     }
 }
 
@@ -1369,9 +1491,12 @@ pub fn run_developer(ctx: &Ctx) -> Result<DeveloperOverview, String> {
         return Err("Close Wonderdraft before starting a development run.".into());
     }
     let mut settings = load(ctx)?;
-    let exe = known_exe(ctx, &settings).ok_or("Choose the Wonderdraft folder first.")?;
+    let exe = known_exe(ctx, &settings).ok_or(CHOOSE_FIRST)?;
     let dir = install_dir(&settings)?;
-    if !matches!(install::read_override(&dir), Ok(OverrideState::Ours)) {
+    if !matches!(
+        install::read_override(&install::override_dir(&dir, &ctx.state)),
+        Ok(OverrideState::Ours)
+    ) {
         return Err("Install Cartouche into Wonderdraft before starting a development run.".into());
     }
     let fingerprint = fingerprint::of(&exe).map_err(text)?;
@@ -1379,8 +1504,12 @@ pub fn run_developer(ctx: &Ctx) -> Result<DeveloperOverview, String> {
     let prepared =
         cartouche_core::development::prepare(&ctx.state, &preferences, &fingerprint, &settings)?;
     let mut command = std::process::Command::new(&exe);
+    // A macOS app reads override.cfg beside the pack it is started on.
+    if let Some(pack) = cartouche_core::launch::main_pack(&exe, &ctx.state) {
+        command.arg("--main-pack").arg(pack);
+    }
     command
-        .current_dir(&dir)
+        .current_dir(working_dir(&exe, &dir))
         .env("CARTOUCHE_STATE_DIR", ctx.state.root())
         .env("CARTOUCHE_DEV_STATE_DIR", prepared.path())
         .stdout(
@@ -1408,7 +1537,7 @@ pub fn run_developer(ctx: &Ctx) -> Result<DeveloperOverview, String> {
     // here leaves old runs on disk and must not stop this run.
     let _ =
         cartouche_core::development::prune_runs(&ctx.state, cartouche_core::development::KEEP_RUNS);
-    command.spawn().map_err(text)?;
+    spawn_reaped(&mut command).map_err(text)?;
     developer_overview(ctx)
 }
 
@@ -1713,7 +1842,7 @@ fn install_dir(settings: &Settings) -> Result<PathBuf, String> {
     settings
         .install_dir
         .clone()
-        .ok_or_else(|| "Choose the Wonderdraft folder first.".to_string())
+        .ok_or_else(|| CHOOSE_FIRST.to_string())
 }
 
 /// Runs `cartouche args...` elevated; `Ok` only when it exited 0.
@@ -1756,6 +1885,9 @@ pub fn install(ctx: &Ctx) -> Answer {
             "Loader updated. Start Wonderdraft (or restart it) to use it."
         }
         Ok(done) if done.unchanged => "The loader is up to date; nothing changed.",
+        Ok(_) if matches!(prepared.target, Target::MacApp { .. }) => {
+            "Installed. On macOS, mods load when you start Wonderdraft from Cartouche."
+        }
         Ok(_) => "Installed: override.cfg now starts the loader.",
         Err(InstallError::NeedsAdmin(_)) => {
             elevated(
@@ -1787,7 +1919,7 @@ pub fn uninstall(ctx: &Ctx) -> Answer {
             // Read before the elevated child changes anything; it is a
             // separate process, so its own message is not seen here.
             let dropped = install::dropped_note(
-                &install::uninstall_drops(&dir).unwrap_or_default(),
+                &install::uninstall_drops(&dir, &ctx.state).unwrap_or_default(),
                 &install::removed_copy(&ctx.state),
             );
             // Kept here, unelevated: the elevated child writes only
@@ -1826,17 +1958,22 @@ pub fn open_log(ctx: &Ctx) -> Answer {
     overview(ctx)
 }
 
-/// Starts Wonderdraft from the manager: the known executable, in its folder.
-/// Without the loader it starts plain, with no mods.
+/// Starts Wonderdraft from the manager: the known executable, in its folder
+/// (`start_program`; for an installed macOS app with `--main-pack`, the only
+/// way it loads Cartouche there). Without the loader it starts plain, with
+/// no mods.
 pub fn start_wonderdraft(ctx: &Ctx) -> Answer {
     if (ctx.running)() {
         return Err("Wonderdraft is already running.".into());
     }
     let settings = load(ctx)?;
     let dir = install_dir(&settings)?;
-    let exe = known_exe(ctx, &settings).ok_or("Choose the Wonderdraft folder first.")?;
+    let exe = known_exe(ctx, &settings).ok_or(CHOOSE_FIRST)?;
+    replan(ctx, &settings)?;
     (ctx.launch)(&exe, &dir)?;
     let mut o = overview(ctx)?;
+    // It has only just been started; the running check may not see it yet.
+    o.running = true;
     o.notice = Some(match o.loader {
         LoaderState::Ours => "Starting Wonderdraft…".to_string(),
         _ => "Starting Wonderdraft… The loader isn't installed, so it starts without mods."
@@ -1951,6 +2088,7 @@ mod tests {
             start_notice: Default::default(),
             updating: Default::default(),
             writable: Box::new(|_: &Path| true),
+            translocated: false,
             companion_root: Some(w._tmp.path().join("companions")),
         }
     }
@@ -1990,7 +2128,7 @@ mod tests {
         let mut c = ctx(&w);
         c.launch = Box::new(|_: &Path, _: &Path| panic!("no launch expected"));
         let err = start_wonderdraft(&c).unwrap_err();
-        assert_eq!(err, "Choose the Wonderdraft folder first.");
+        assert_eq!(err, CHOOSE_FIRST);
     }
 
     const NO_MODS: &str = r#"{"format":1,"mods":[]}"#;
@@ -2084,6 +2222,11 @@ mod tests {
 
     /// A mod package ZIP in the world's temp folder; returns its path.
     fn mod_zip(w: &World, id: &str, version: &str) -> String {
+        mod_zip_with(w, id, version, "")
+    }
+
+    /// `mod_zip` with `extra` (`, "key": value` pairs) added to its mod.json.
+    fn mod_zip_with(w: &World, id: &str, version: &str, extra: &str) -> String {
         use std::io::Write;
         let path = w._tmp.path().join(format!("{id}-{version}.zip"));
         let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
@@ -2091,7 +2234,7 @@ mod tests {
         zip.start_file("mod.json", options).unwrap();
         write!(
             zip,
-            r#"{{"id": "{id}", "name": "Mod {id}", "version": "{version}", "entry": "main.gd", "supported_wonderdraft": ["1.1.8.2"]}}"#
+            r#"{{"id": "{id}", "name": "Mod {id}", "version": "{version}", "entry": "main.gd", "supported_wonderdraft": ["1.1.8.2"]{extra}}}"#
         )
         .unwrap();
         zip.start_file("main.gd", options).unwrap();
@@ -2807,6 +2950,44 @@ mod tests {
     }
 
     #[test]
+    fn a_mod_for_another_system_is_refused_before_install() {
+        let w = world();
+        let c = ctx(&w);
+        let here = cartouche_core::platform::current();
+        let elsewhere = cartouche_core::platform::ALL
+            .iter()
+            .find(|p| **p != here)
+            .unwrap();
+        let zip = mod_zip_with(
+            &w,
+            "far",
+            "1.0",
+            &format!(r#", "platforms": ["{elsewhere}"]"#),
+        );
+        let error = match packages::prepare(&c.state, packages::Source::Zip(zip)) {
+            Err(error) => error,
+            Ok(_) => panic!("a mod for another system was staged"),
+        };
+        assert!(error.starts_with("Mod far runs on "), "{error}");
+        assert!(error.ends_with("Nothing was installed."), "{error}");
+        assert!(!c.state.mods().join("far").exists());
+
+        // An update is refused the same way.
+        install_plain(&c, staged(&w, &c, "near", "1.0", None)).unwrap();
+        let zip = mod_zip_with(
+            &w,
+            "near",
+            "2.0",
+            &format!(r#", "platforms": ["{elsewhere}"]"#),
+        );
+        assert!(packages::prepare_update(&c.state, packages::Source::Zip(zip), "near").is_err());
+
+        // Listing this system, or none, installs.
+        let zip = mod_zip_with(&w, "here", "1.0", &format!(r#", "platforms": ["{here}"]"#));
+        assert!(packages::prepare(&c.state, packages::Source::Zip(zip)).is_ok());
+    }
+
+    #[test]
     fn a_blocked_mod_stays_off_when_the_block_goes_away() {
         let w = world();
         let mut c = ctx(&w);
@@ -3280,6 +3461,41 @@ mod tests {
     }
 
     #[test]
+    fn browse_labels_mods_for_other_systems() {
+        let w = world();
+        let mut c = ctx(&w);
+        let here = cartouche_core::platform::current();
+        let elsewhere = cartouche_core::platform::ALL
+            .iter()
+            .find(|p| **p != here)
+            .unwrap();
+        c.list_base = list_folder(
+            &w,
+            &format!(
+                r#"{{"format":1,"mods":[
+              {{"app":"wonderdraft","id":"a","name":"A","author":"x","description":"d",
+               "repo":"x/a","listed":"2026-12-10"}},
+              {{"app":"wonderdraft","id":"b","name":"B","author":"y","description":"e",
+               "repo":"y/b","listed":"2026-12-11","platforms":["{here}"]}},
+              {{"app":"wonderdraft","id":"c","name":"C","author":"z","description":"f",
+               "repo":"z/c","listed":"2026-12-12","platforms":["{elsewhere}"]}}]}}"#
+            ),
+            NO_BLOCKS,
+        );
+        let view = browse_with(&c, listing::refresh(&c.state, &c.list_base)).unwrap();
+        let shown: Vec<(&str, Option<&str>)> = view
+            .entries
+            .iter()
+            .map(|e| (e.id.as_str(), e.elsewhere.as_deref()))
+            .collect();
+        let label = cartouche_core::platform::label(&[elsewhere.to_string()]);
+        assert_eq!(
+            shown,
+            [("a", None), ("b", None), ("c", Some(label.as_str()))]
+        );
+    }
+
+    #[test]
     fn browse_lists_wonderdraft_entries_and_marks_installed() {
         let w = world();
         let mut c = ctx(&w);
@@ -3310,7 +3526,7 @@ mod tests {
             json,
             serde_json::json!({"id":"b","name":"B","author":"y","description":"e",
                                "repo":"y/b","installed":false,"listed":"2026-12-11",
-                               "stars":null,"downloads":null})
+                               "stars":null,"downloads":null,"elsewhere":null})
         );
 
         // No list and no cache: nothing to show, and it says why.
@@ -4034,6 +4250,75 @@ mod tests {
     }
 
     #[test]
+    fn a_translocated_manager_says_to_move_it() {
+        assert!(translocated(Path::new(
+            "/private/var/folders/x/T/AppTranslocation/ABC/d/Cartouche.app/Contents/MacOS/cartouche-manager"
+        )));
+        assert!(!translocated(Path::new(
+            "/Applications/Cartouche.app/Contents/MacOS/cartouche-manager"
+        )));
+        let w = world();
+        let mut c = ctx(&w);
+        assert!(overview(&c).unwrap().notice.is_none());
+        c.translocated = true;
+        assert!(overview(&c)
+            .unwrap()
+            .notice
+            .unwrap()
+            .contains("Move Cartouche to Applications"));
+    }
+
+    #[test]
+    fn start_wonderdraft_reports_running_and_can_start() {
+        let w = world();
+        let c = ctx(&w);
+        assert!(!overview(&c).unwrap().can_start);
+        set_install_dir(&c, &dir_str(&w)).unwrap();
+        let before = overview(&c).unwrap();
+        assert!(before.can_start && !before.running);
+        assert!(!before.start_needed, "a Godot project starts as it is");
+        let o = start_wonderdraft(&c).unwrap();
+        assert!(o.running, "just started");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_of_a_mac_app_uses_the_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("Wonderdraft.app");
+        let macos = app.join("Contents/MacOS");
+        fs::create_dir_all(&macos).unwrap();
+        fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+        fs::write(macos.join("Wonderdraft"), b"exe").unwrap();
+        fs::write(app.join("Contents/Resources/Wonderdraft.pck"), b"pck").unwrap();
+        let w = world();
+        let mut c = Ctx {
+            exe_override: None,
+            ..ctx(&w)
+        };
+        c.state = StateDir::at(tmp.path().join("state"));
+        let state = c.state.clone();
+        let linked = Arc::new(Mutex::new(Vec::new()));
+        let seen = linked.clone();
+        c.launch = Box::new(move |exe: &Path, _: &Path| {
+            seen.lock()
+                .unwrap()
+                .push(launch::main_pack(exe, &state).is_some());
+            Ok(())
+        });
+        let o = set_install_dir(&c, &app.display().to_string()).unwrap();
+        assert!(o.start_needed);
+        assert!(start_wonderdraft(&c)
+            .unwrap()
+            .notice
+            .unwrap()
+            .contains("without mods"));
+        install(&c).unwrap();
+        start_wonderdraft(&c).unwrap();
+        assert_eq!(*linked.lock().unwrap(), vec![false, true]);
+    }
+
+    #[test]
     fn install_refusal_changes_nothing_in_the_install_folder() {
         let w = world();
         let c = ctx(&w);
@@ -4149,9 +4434,11 @@ mod tests {
 
     // ---- In-app update (apply, restart, recover) ----
 
+    #[cfg(windows)]
     const NEXT: &str = "9.9.9";
 
     /// A release zip for `NEXT` whose files hold `new <name>`.
+    #[cfg(windows)]
     fn release_zip() -> Vec<u8> {
         use std::io::Write;
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -4167,6 +4454,7 @@ mod tests {
     }
 
     /// `app_dir` holds the old programs; a downloaded release is pending.
+    #[cfg(windows)]
     fn pending_release(c: &Ctx) -> PathBuf {
         use sha2::{Digest, Sha256};
         fs::create_dir_all(&c.app_dir).unwrap();
@@ -4194,6 +4482,17 @@ mod tests {
         fs::read_to_string(c.app_dir.join("cartouche-manager.exe")).unwrap()
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn update_now_is_refused_outside_windows() {
+        let w = world();
+        let c = ctx(&w);
+        assert!(begin_app_update(&c).unwrap_err().contains("release page"));
+        assert!(apply_app_update(&c).unwrap_err().contains("release page"));
+    }
+
+    // Update now is Windows-only (the release zip is the Windows build).
+    #[cfg(windows)]
     #[test]
     fn apply_app_update_runs_in_process_when_writable() {
         let w = world();
@@ -4212,6 +4511,7 @@ mod tests {
 
     /// `app_dir` is not writable: one elevated `apply-update`, its args
     /// recorded.
+    #[cfg(windows)]
     fn apply_elevated(w: &World, app_dir: PathBuf) -> (Ctx, Vec<Vec<String>>) {
         let mut c = ctx(w);
         c.app_dir = app_dir;
@@ -4229,6 +4529,8 @@ mod tests {
         (c, calls)
     }
 
+    // Update now is Windows-only (the release zip is the Windows build).
+    #[cfg(windows)]
     #[test]
     fn apply_app_update_elevates_once_when_not_writable() {
         let w = world();
@@ -4244,6 +4546,8 @@ mod tests {
         assert!(c.pending_update.lock().unwrap().is_none());
     }
 
+    // Update now is Windows-only (the release zip is the Windows build).
+    #[cfg(windows)]
     #[test]
     fn apply_app_update_elevated_quotes_a_folder_with_a_space() {
         let w = world();
@@ -4256,6 +4560,8 @@ mod tests {
         assert!(line.contains(&quoted), "{line}");
     }
 
+    // Update now is Windows-only (the release zip is the Windows build).
+    #[cfg(windows)]
     #[test]
     fn apply_app_update_declined_changes_nothing() {
         let w = world();
@@ -4270,6 +4576,8 @@ mod tests {
         assert!(!c.app_dir.join(self_update::STAGING).exists());
     }
 
+    // Update now is Windows-only (the release zip is the Windows build).
+    #[cfg(windows)]
     #[test]
     fn apply_app_update_elevated_failure_says_the_old_version_was_kept() {
         let w = world();
@@ -4299,6 +4607,8 @@ mod tests {
         );
     }
 
+    // Update now is Windows-only (the release zip is the Windows build).
+    #[cfg(windows)]
     #[test]
     fn apply_app_update_without_a_download_refuses() {
         let w = world();
@@ -4307,6 +4617,8 @@ mod tests {
         assert!(err.contains("Download"), "{err}");
     }
 
+    // Update now is Windows-only (the release zip is the Windows build).
+    #[cfg(windows)]
     #[test]
     fn a_failed_apply_keeps_the_old_programs() {
         let w = world();
@@ -4320,6 +4632,8 @@ mod tests {
         assert!(c.pending_update.lock().unwrap().is_none());
     }
 
+    // Update now is Windows-only (the release zip is the Windows build).
+    #[cfg(windows)]
     #[test]
     fn a_second_update_is_refused_while_one_runs() {
         let w = world();
@@ -4336,6 +4650,8 @@ mod tests {
         );
     }
 
+    // Update now is Windows-only (the release zip is the Windows build).
+    #[cfg(windows)]
     #[test]
     fn a_download_sets_and_clears_the_update_flag() {
         let w = world();
@@ -4433,6 +4749,37 @@ mod tests {
         recover_at_start(&c);
         assert!(c.app_dir.join("cartouche-manager.exe.old").exists());
         assert!(c.start_notice.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_linux_wonderdraft_folder_is_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Wonderdraft");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("Wonderdraft.x86_64"), b"").unwrap();
+        assert_eq!(
+            wonderdraft_at(dir.clone()),
+            None,
+            "no pack: not Wonderdraft"
+        );
+        fs::write(dir.join("Wonderdraft.pck"), b"").unwrap();
+        assert_eq!(wonderdraft_at(dir.clone()), Some(dir));
+    }
+
+    #[test]
+    fn wonderdraft_starts_in_its_folder_or_its_app_executables() {
+        let game = Path::new("/games/stand-in");
+        let godot = Path::new("/opt/godot/godot.exe");
+        assert_eq!(
+            working_dir(godot, game),
+            game,
+            "a stand-in starts in its project"
+        );
+        let exe = Path::new("/Applications/Wonderdraft.app/Contents/MacOS/Wonderdraft");
+        assert_eq!(
+            working_dir(exe, Path::new("/Applications/Wonderdraft.app")),
+            exe.parent().unwrap()
+        );
     }
 
     #[test]

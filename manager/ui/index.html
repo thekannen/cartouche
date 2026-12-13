@@ -16,6 +16,10 @@
         </svg>
         <h1>Cartouche</h1>
         <span class="sub">Mod manager for Wonderdraft</span>
+        <span class="start">
+          <span class="start-hint" id="start-hint"></span>
+          <button type="button" id="start-wonderdraft" class="primary" hidden>Start Wonderdraft</button>
+        </span>
       </header>
 
       <div id="app-update" class="update-banner" role="status" hidden>
@@ -30,12 +34,12 @@
           <h2 class="page-title" id="setup-title">Set up Cartouche</h2>
           <p class="hint">Two steps before you add mods: tell Cartouche where Wonderdraft is, then install the small loader that lets Wonderdraft start mods.</p>
           <section class="setup step" id="setup-folder" aria-labelledby="setup-folder-title">
-            <h3 id="setup-folder-title"><span class="step-no">1</span>Wonderdraft folder</h3>
+            <h3 id="setup-folder-title"><span class="step-no">1</span><span id="setup-folder-name">Wonderdraft folder</span></h3>
             <div class="line" id="setup-folder-line"></div>
           </section>
           <section class="setup step" id="setup-loader" aria-labelledby="setup-loader-title">
             <h3 id="setup-loader-title"><span class="step-no">2</span>Install the loader</h3>
-            <p class="hint">Adds one file, override.cfg, beside Wonderdraft; it changes no program file. Close Wonderdraft first. Windows may ask for permission.</p>
+            <p class="hint" id="setup-loader-hint">Adds one file, override.cfg, beside Wonderdraft; it changes no program file. Close Wonderdraft first. Windows may ask for permission.</p>
             <div class="line" id="setup-loader-line"></div>
           </section>
           <div class="line"><button type="button" class="doc-link" id="setup-skip">Skip for now</button></div>
@@ -65,7 +69,7 @@
                 <p class="count" id="mod-count"></p>
               </div>
               <button type="button" id="check-updates">Check for updates</button>
-              <button type="button" id="add-mod" class="primary">Install Mod…</button>
+              <button type="button" id="add-mod">Install Mod…</button>
             </div>
             <input id="mod-search" class="search" type="search" placeholder="Search mods" aria-label="Search mods" autocomplete="off" />
             <div class="library">
@@ -108,9 +112,8 @@
             <div class="heading">
               <div class="title">
                 <h2 class="page-title">Wonderdraft</h2>
-                <p class="count">Install folder and loader</p>
+                <p class="count" id="install-subtitle">Install folder and loader</p>
               </div>
-              <button type="button" id="start-wonderdraft" class="primary" disabled>Start Wonderdraft</button>
             </div>
             <section class="setup" aria-label="Install">
               <div class="line" id="dir-line"></div>
@@ -175,9 +178,10 @@
             </div>
             <p class="about-text">
               Cartouche is a free mod manager for Wonderdraft. It installs a small
-              loader beside Wonderdraft, then lets you add mods from ZIP files and turn them on
+              loader for Wonderdraft, then lets you add mods from ZIP files and turn them on
               or off; mods run inside Wonderdraft. Mod authors are responsible for their own
               mods; install mods from authors you trust. Changes apply the next time Wonderdraft starts.
+              <span id="about-start">Press Start Wonderdraft to play with your mods.</span>
             </p>
 
             <section class="setup about-card" aria-label="Updates">

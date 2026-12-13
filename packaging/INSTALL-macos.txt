@@ -1,0 +1,33 @@
+Cartouche: a free, unofficial mod manager for Wonderdraft (macOS)
+=================================================================
+
+You need your own copy of Wonderdraft for macOS. Cartouche runs on Intel
+and Apple Silicon Macs (macOS 11 or later).
+
+1. Close Wonderdraft.
+2. Drag Cartouche.app into Applications.
+3. Open Cartouche. It offers /Applications/Wonderdraft.app; choose it,
+   then press Install loader.
+   Nothing inside Wonderdraft.app is changed: Cartouche keeps its files in
+   ~/.cartouche.
+4. Press Start Wonderdraft in Cartouche. Start Wonderdraft from Cartouche
+   from now on when you want your mods: opening Wonderdraft from the Dock
+   or Finder starts it without mods.
+5. The first start notes your Wonderdraft version; Cartouche then prepares
+   the mods you turned on for the next start.
+
+Compare the zip's SHA-256 with SHA256SUMS from the release page before
+opening it (shasum -a 256 the zip in Terminal).
+
+Release builds are signed and notarized. A test build that is not says
+that macOS cannot verify it: open it once with Control-click > Open, or
+allow it in System Settings > Privacy & Security.
+
+Updating: when Cartouche says a newer version is out, download it from the
+release page, quit Cartouche and replace Cartouche.app in Applications.
+
+Back to plain Wonderdraft: press Uninstall in Cartouche, then open
+Wonderdraft as usual. Your mods and their data stay in ~/.cartouche.
+
+Unofficial: not made, sponsored or endorsed by Megasploot or Tailwind
+Games, LLC. Includes no Wonderdraft software, scripts, maps or art.

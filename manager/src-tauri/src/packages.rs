@@ -113,6 +113,18 @@ pub(crate) fn companion_offer(
     Some((companion.clone(), offer))
 }
 
+/// Whether a companion built for `platform` runs on this computer.
+/// Companions are `COMPANION_PLATFORM` (Windows) programs, so on macOS and
+/// Linux none is offered. Unit tests act as Windows, so the offer paths are
+/// tested on every platform; `only_windows_runs_a_companion` tests the rule.
+fn runs_here(platform: &str) -> bool {
+    runs_on(cfg!(windows) || cfg!(test), platform)
+}
+
+fn runs_on(windows: bool, platform: &str) -> bool {
+    windows && platform == COMPANION_PLATFORM
+}
+
 /// Where the companion of mod `id` at `version`, from `repo`, stands, with
 /// its hash; `None` when it is malformed or points outside `repo`.
 pub(crate) fn companion_state(
@@ -123,7 +135,7 @@ pub(crate) fn companion_state(
     companion: &Companion,
 ) -> Option<(String, OfferState)> {
     let hex = companion.sha256_hex().ok()?;
-    let offer_state = if companion.platform != COMPANION_PLATFORM {
+    let offer_state = if !runs_here(&companion.platform) {
         OfferState::OtherPlatform
     } else {
         core_listing::check_companion(repo, companion).ok()?;
@@ -493,6 +505,13 @@ pub fn prepare(state: &StateDir, source: Source) -> Result<(Staged, Preview), St
             (staged, url.to_string(), download)
         }
     };
+    // Every source and updates too; the staged copy is dropped with it.
+    if let Some(refusal) = cartouche_core::platform::refusal(
+        &staged.manifest.name,
+        staged.manifest.platforms.as_deref(),
+    ) {
+        return Err(refusal);
+    }
     let (companion, offer) = match offer {
         Some((companion, offer)) => (Some((companion, offer.state)), Some(offer)),
         None => (None, None),
@@ -986,6 +1005,16 @@ mod tests {
             Some(OfferState::Waiting),
             "no file"
         );
+    }
+
+    #[test]
+    fn only_windows_runs_a_companion() {
+        assert!(runs_on(true, COMPANION_PLATFORM));
+        assert!(
+            !runs_on(false, COMPANION_PLATFORM),
+            "never on macOS or Linux"
+        );
+        assert!(!runs_on(true, "linux-x64"));
     }
 
     #[test]

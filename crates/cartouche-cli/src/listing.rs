@@ -62,7 +62,11 @@ fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>, String> {
 
 /// Runs every check on `repo`'s latest release. `Err` holds one line per
 /// problem. `repo` must already be a valid `owner/name`.
-pub fn check_listing(repo: &str, id: Option<&str>) -> Result<Passed, Vec<String>> {
+pub fn check_listing(
+    repo: &str,
+    id: Option<&str>,
+    platforms: Option<&[String]>,
+) -> Result<Passed, Vec<String>> {
     let source = match offline_dir() {
         Some(dir) => {
             eprintln!(
@@ -114,6 +118,10 @@ pub fn check_listing(repo: &str, id: Option<&str>) -> Result<Passed, Vec<String>
             problems
         }
     };
+    problems.extend(listing::platforms_problem(
+        platforms,
+        release.manifest.platforms.as_deref(),
+    ));
 
     let mut companion = None;
     if let Some(c) = &release.companion {

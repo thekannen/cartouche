@@ -27,6 +27,28 @@ pub enum Target {
     Wonderdraft { exe: PathBuf },
     /// A stock Godot project folder (the test fixture).
     GodotProject { dir: PathBuf },
+    /// A macOS app (`Wonderdraft.app`): its executable in `Contents/MacOS`
+    /// and its pack in `Contents/Resources`. Nothing is written inside it:
+    /// `override.cfg` and a link to the pack go in the state folder's
+    /// launch folder ([`StateDir::mac_launch`]), and Wonderdraft is started
+    /// with `--main-pack` on that link ([`crate::launch`]). Godot reads
+    /// `override.cfg` beside the pack path it is given (verified live on
+    /// macOS, 2026-12-11).
+    MacApp {
+        app: PathBuf,
+        exe: PathBuf,
+        pck: PathBuf,
+    },
+}
+
+impl Target {
+    /// The Wonderdraft executable, for a Wonderdraft target.
+    pub fn exe(&self) -> Option<&Path> {
+        match self {
+            Target::Wonderdraft { exe } | Target::MacApp { exe, .. } => Some(exe),
+            Target::GodotProject { .. } => None,
+        }
+    }
 }
 
 /// What `override.cfg` in the install folder is, by its first line.
@@ -43,8 +65,8 @@ pub enum OverrideState {
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
     #[error(
-        "That folder is inside a macOS app bundle. This loader never puts files inside an \
-         app bundle; it works on Windows only."
+        "That folder is inside a macOS app. Choose the app itself (Wonderdraft.app): Cartouche \
+         never puts files inside an app, and keeps its own beside it in the state folder."
     )]
     MacBundle,
     #[error("{0}")]
@@ -71,6 +93,17 @@ pub enum InstallError {
         .0.display()
     )]
     NeedsAdmin(PathBuf),
+    /// macOS and Linux: the Wonderdraft folder is not the user's to write.
+    /// Cartouche never asks for root there; nothing was changed. The command
+    /// changes the folder's owner only, not Wonderdraft's own files: Cartouche
+    /// only adds and removes `override.cfg` in it.
+    #[error(
+        "Cartouche can't write in {}. Make the folder yours with \"sudo chown \"$USER\" -- {}\", \
+         then try again. Nothing was changed.",
+        .0.display(),
+        shell_quote(.0)
+    )]
+    NotWritable(PathBuf),
     /// Our marker is there, but so is a line we didn't write (a merged
     /// autoload, or a key before the first section). Rewriting or removing
     /// the file would drop it, so install and uninstall refuse.
@@ -105,8 +138,12 @@ pub struct InstallReport {
     pub unchanged: bool,
 }
 
-/// Is `dir` somewhere Godot 3.0 reads `override.cfg`? Looks at names only.
+/// Is `dir` somewhere Godot 3.0 reads `override.cfg`, or a macOS
+/// Wonderdraft app? Looks at names only.
 pub fn describe_target(dir: &Path) -> Result<Target, InstallError> {
+    if let Some(app) = mac_app(dir) {
+        return Ok(app);
+    }
     let in_bundle = dir.components().any(|c| match c {
         Component::Normal(name) => name.to_string_lossy().to_lowercase().ends_with(".app"),
         _ => false,
@@ -139,6 +176,60 @@ pub fn describe_target(dir: &Path) -> Result<Target, InstallError> {
          name beside it, so Wonderdraft would not read override.cfg there.",
         dir.display()
     )))
+}
+
+/// `dir` as a macOS Wonderdraft app: a `*.app` folder with a `Wonderdraft*`
+/// executable in `Contents/MacOS` and its pack in `Contents/Resources`.
+fn mac_app(dir: &Path) -> Option<Target> {
+    if !lower(dir.extension()).eq("app") || !dir.is_dir() {
+        return None;
+    }
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("Contents").join("MacOS"))
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
+    files.sort();
+    files.into_iter().find_map(|exe| {
+        let pck = crate::fingerprint::pck_path(&exe);
+        (lower(exe.file_name()).starts_with("wonderdraft")
+            && exe.extension().is_none()
+            && exe.is_file()
+            && pck.is_file())
+        .then(|| Target::MacApp {
+            app: dir.to_path_buf(),
+            exe,
+            pck,
+        })
+    })
+}
+
+/// The folder whose `override.cfg` Wonderdraft reads for this target: the
+/// install folder itself, or for a macOS app the state folder's launch
+/// folder.
+fn folder_for(target: &Target, dir: &Path, state: &StateDir) -> PathBuf {
+    match target {
+        Target::MacApp { .. } => state.mac_launch(),
+        _ => dir.to_path_buf(),
+    }
+}
+
+/// The folder holding the `override.cfg` that counts for the install folder
+/// `dir`: `dir`, or for a macOS app the state folder's launch folder. Read
+/// it with [`read_override`].
+pub fn override_dir(dir: &Path, state: &StateDir) -> PathBuf {
+    match describe_target(dir) {
+        Ok(target) => folder_for(&target, dir, state),
+        // A macOS app that is no longer a target (moved, or its pack gone):
+        // still the launch folder, never a folder inside the app.
+        Err(_) if is_app(dir) => state.mac_launch(),
+        Err(_) => dir.to_path_buf(),
+    }
+}
+
+/// Does `dir` name a macOS app (`*.app`)?
+fn is_app(dir: &Path) -> bool {
+    dir.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("app"))
 }
 
 /// A Wonderdraft executable: `wonderdraft*.exe` (or `.x86_64`), any case,
@@ -240,22 +331,19 @@ pub fn install(
 
 /// The first, unelevated half of install. Order: describe the target, refuse
 /// if Wonderdraft is running, read `override.cfg` and refuse a foreign or
-/// merged one, copy the loader to the state folder. Writes only in the state
-/// folder; reads the install folder.
+/// merged one, refuse (off Windows) a folder we can't write when
+/// `override.cfg` would change, copy the loader to the state folder. Writes
+/// only in the state folder; reads the install folder. A loader refresh,
+/// with `override.cfg` already right, never needs the install folder
+/// writable.
 pub fn prepare(dir: &Path, state: &StateDir, opts: &InstallOpts) -> Result<Prepared, InstallError> {
     let target = check_target(dir, opts.running)?;
-    loader_autoload_path(state)?;
-    let override_path = dir.join(OVERRIDE);
-    match read_override(dir)? {
-        OverrideState::Absent => {}
-        OverrideState::Foreign { head } => {
-            return Err(InstallError::Foreign {
-                path: dir.to_path_buf(),
-                head,
-            })
-        }
-        // Refuse if a rewrite would drop a line we didn't write.
-        OverrideState::Ours => check_own(&override_path, &read_lossy(&override_path)?)?,
+    let folder = folder_for(&target, dir, state);
+    let loader_path = loader_autoload_path(state)?;
+    let override_path = folder.join(OVERRIDE);
+    let (_, unchanged) = wanted_override(&folder, &loader_path)?;
+    if !unchanged {
+        check_writable(&target, &folder)?;
     }
     let loader_changed = !loader_is_current(state);
     if loader_changed {
@@ -280,18 +368,22 @@ pub fn write_override_only(
 ) -> Result<OverrideWritten, InstallError> {
     let target = check_target(dir, running)?;
     let unchanged = write_step(dir, state)?;
+    let override_path = folder_for(&target, dir, state).join(OVERRIDE);
     Ok(OverrideWritten {
         target,
-        override_path: dir.join(OVERRIDE),
+        override_path,
         unchanged,
     })
 }
 
 /// Uninstall's running check: refused while Wonderdraft runs, as install
-/// is, though it only takes effect at the next start. Only a Wonderdraft
-/// target checks the process; anything else is left to `uninstall`.
+/// is. On Windows the change only takes effect at the next start; on macOS
+/// uninstall also removes the pack link a running Wonderdraft started on.
+/// Only a Wonderdraft target checks the process; anything else is left to
+/// `uninstall`.
 pub fn refuse_running(dir: &Path, running: &dyn Fn() -> bool) -> Result<(), InstallError> {
-    if matches!(describe_target(dir), Ok(Target::Wonderdraft { .. })) && running() {
+    let wonderdraft = describe_target(dir).is_ok_and(|t| t.exe().is_some());
+    if wonderdraft && running() {
         return Err(InstallError::Running);
     }
     Ok(())
@@ -302,7 +394,7 @@ pub fn refuse_running(dir: &Path, running: &dyn Fn() -> bool) -> Result<(), Inst
 /// fixture) is not Wonderdraft.
 fn check_target(dir: &Path, running: &dyn Fn() -> bool) -> Result<Target, InstallError> {
     let target = describe_target(dir)?;
-    if matches!(target, Target::Wonderdraft { .. }) && running() {
+    if target.exe().is_some() && running() {
         return Err(InstallError::Running);
     }
     Ok(target)
@@ -317,32 +409,46 @@ fn write_step(dir: &Path, state: &StateDir) -> Result<bool, InstallError> {
             state.loader_script().display()
         )));
     }
-    let override_path = dir.join(OVERRIDE);
-    let carried = match read_override(dir)? {
+    let target = describe_target(dir)?;
+    let folder = folder_for(&target, dir, state);
+    if let Target::MacApp { pck, .. } = &target {
+        std::fs::create_dir_all(&folder)?;
+        link_pack(&folder, pck)?;
+    }
+    let override_path = folder.join(OVERRIDE);
+    let (wanted, unchanged) = wanted_override(&folder, &loader_path)?;
+    if !unchanged {
+        write_override(&override_path, wanted.as_bytes())?;
+    }
+    Ok(unchanged)
+}
+
+/// Our `override.cfg` text for `folder`, keeping the other sections already
+/// in ours, and whether the file already holds exactly that. Refuses a
+/// foreign one, or ours with a line we didn't write. Reads only.
+fn wanted_override(folder: &Path, loader_path: &str) -> Result<(String, bool), InstallError> {
+    let override_path = folder.join(OVERRIDE);
+    let carried = match read_override(folder)? {
         OverrideState::Absent => String::new(),
         OverrideState::Foreign { head } => {
             return Err(InstallError::Foreign {
-                path: dir.to_path_buf(),
+                path: folder.to_path_buf(),
                 head,
             })
         }
-        // Keep whatever other sections are already in ours.
         OverrideState::Ours => {
             let text = read_lossy(&override_path)?;
             check_own(&override_path, &text)?;
             carried_sections(&text)
         }
     };
-    let wanted = override_text(&loader_path, &carried);
+    let wanted = override_text(loader_path, &carried);
     let unchanged = match std::fs::read(&override_path) {
         Ok(existing) => existing == wanted.as_bytes(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(e) => return Err(e.into()),
     };
-    if !unchanged {
-        write_override(&override_path, wanted.as_bytes())?;
-    }
-    Ok(unchanged)
+    Ok((wanted, unchanged))
 }
 
 /// Where uninstall keeps a copy of our `override.cfg` when it held sections
@@ -355,8 +461,9 @@ pub fn removed_copy(state: &StateDir) -> PathBuf {
 /// file to `removed_copy`. Run unelevated: an elevated process never writes
 /// to the user's state folder (a link planted there could redirect it).
 pub fn keep_removed_copy(dir: &Path, state: &StateDir) -> Result<(), InstallError> {
-    if !uninstall_drops(dir)?.is_empty() {
-        write_atomic(&removed_copy(state), &std::fs::read(dir.join(OVERRIDE))?)?;
+    if !uninstall_drops(dir, state)?.is_empty() {
+        let folder = override_dir(dir, state);
+        write_atomic(&removed_copy(state), &std::fs::read(folder.join(OVERRIDE))?)?;
     }
     Ok(())
 }
@@ -364,41 +471,108 @@ pub fn keep_removed_copy(dir: &Path, state: &StateDir) -> Result<(), InstallErro
 /// Uninstall (spec §7): only our own `override.cfg`; ours is deleted. If it
 /// held sections we didn't write, `keep_copy` copies it first
 /// (`keep_removed_copy`); the elevated child is passed `false`, the manager
-/// having kept the copy. Mods, settings and logs stay.
+/// having kept the copy. For a macOS app, the link to its pack goes too, and
+/// the launch folder if that leaves it empty. Mods, settings and logs stay.
 pub fn uninstall(dir: &Path, state: &StateDir, keep_copy: bool) -> Result<String, InstallError> {
-    let path = dir.join(OVERRIDE);
-    match read_override(dir)? {
-        OverrideState::Absent => Ok(format!(
-            "No {OVERRIDE} in {}; nothing to remove.",
-            dir.display()
-        )),
-        OverrideState::Foreign { .. } => Err(InstallError::NotOurs { path }),
+    let mac = matches!(describe_target(dir), Ok(Target::MacApp { .. })) || is_app(dir);
+    let folder = override_dir(dir, state);
+    let path = folder.join(OVERRIDE);
+    let said = match read_override(&folder)? {
+        OverrideState::Absent => {
+            format!("No {OVERRIDE} in {}; nothing to remove.", folder.display())
+        }
+        OverrideState::Foreign { .. } => return Err(InstallError::NotOurs { path }),
         OverrideState::Ours => {
             let text = read_lossy(&path)?;
             check_own(&path, &text)?;
-            let drops = uninstall_drops(dir)?;
+            // Before the copy below: a refusal changes nothing.
+            if let Ok(target) = describe_target(dir) {
+                check_writable(&target, &folder)?;
+            }
+            let drops = uninstall_drops(dir, state)?;
             if keep_copy {
                 keep_removed_copy(dir, state)?;
             }
             let dropped = dropped_note(&drops, &removed_copy(state));
             std::fs::remove_file(&path).map_err(|e| admin(e, &path))?;
-            Ok(format!(
+            format!(
                 "Removed {}. Restart Wonderdraft to start it plain.{dropped}",
                 path.display()
-            ))
+            )
+        }
+    };
+    if mac {
+        unlink_packs(&folder)?;
+        // Only an empty folder is removed; anything else there stays.
+        let _ = std::fs::remove_dir(&folder);
+    }
+    Ok(said)
+}
+
+/// The link `<folder>/<pack name>` to `pck`, made or replaced. Refuses a
+/// file there that is not a link: Cartouche never copies Wonderdraft's pack.
+fn link_pack(folder: &Path, pck: &Path) -> Result<(), InstallError> {
+    let link = folder.join(pck.file_name().unwrap_or_default());
+    match std::fs::symlink_metadata(&link) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if std::fs::read_link(&link)? == pck {
+                return Ok(());
+            }
+            std::fs::remove_file(&link)?;
+        }
+        Ok(_) => {
+            return Err(InstallError::NotATarget(format!(
+                "{} is not a link to Wonderdraft's pack, so Cartouche leaves it alone. Remove \
+                 it, then install again.",
+                link.display()
+            )))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    symlink(pck, &link)
+}
+
+#[cfg(unix)]
+fn symlink(pck: &Path, link: &Path) -> Result<(), InstallError> {
+    Ok(std::os::unix::fs::symlink(pck, link)?)
+}
+
+#[cfg(not(unix))]
+fn symlink(_: &Path, _: &Path) -> Result<(), InstallError> {
+    Err(InstallError::NotATarget(
+        "A macOS app can be set up only on macOS.".into(),
+    ))
+}
+
+/// Removes every link in the launch folder (an earlier install may have
+/// linked a pack of another name). Links only, never what they point at;
+/// other files stay.
+fn unlink_packs(folder: &Path) -> Result<(), InstallError> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        if std::fs::symlink_metadata(&path)?.file_type().is_symlink() {
+            std::fs::remove_file(&path)?;
         }
     }
+    Ok(())
 }
 
 /// The named sections of our `override.cfg`, other than `[autoload]`, that
 /// uninstall drops with it. Empty when the file is not ours (uninstall
 /// changes nothing then). Uninstall names them rather than refusing:
 /// `check_own` allows other sections in our file.
-pub fn uninstall_drops(dir: &Path) -> Result<Vec<String>, InstallError> {
-    if read_override(dir)? != OverrideState::Ours {
+pub fn uninstall_drops(dir: &Path, state: &StateDir) -> Result<Vec<String>, InstallError> {
+    let folder = override_dir(dir, state);
+    if read_override(&folder)? != OverrideState::Ours {
         return Ok(Vec::new());
     }
-    let text = read_lossy(&dir.join(OVERRIDE))?;
+    let text = read_lossy(&folder.join(OVERRIDE))?;
     Ok(section_names(&text)
         .into_iter()
         .filter(|name| name != "autoload")
@@ -421,7 +595,7 @@ pub fn dropped_note(names: &[String], copy: &Path) -> String {
     }
     let list: Vec<String> = names.iter().map(|n| format!("[{n}]")).collect();
     format!(
-        " It also held {} {}, which this loader didn't write; a copy of the whole          file is at {}.",
+        " It also held {} {}, which this loader didn't write; a copy of the whole file is at {}.",
         if names.len() == 1 {
             "section"
         } else {
@@ -512,11 +686,60 @@ fn write_override(path: &Path, bytes: &[u8]) -> Result<(), InstallError> {
 }
 
 fn admin(e: io::Error, path: &Path) -> InstallError {
-    if e.kind() == io::ErrorKind::PermissionDenied {
+    if e.kind() != io::ErrorKind::PermissionDenied {
+        InstallError::Io(e)
+    } else if cfg!(windows) {
         InstallError::NeedsAdmin(path.to_path_buf())
     } else {
-        InstallError::Io(e)
+        InstallError::NotWritable(path.parent().unwrap_or(path).to_path_buf())
     }
+}
+
+/// Off Windows, before anything is written (the state folder included):
+/// can this user write in a Wonderdraft folder? Tried with a file of our
+/// own, made and removed at once. Windows asks for administrator rights at
+/// the write instead (`NeedsAdmin`); a macOS app's folder is our own state
+/// folder, and a stand-in Godot project is the user's.
+fn check_writable(target: &Target, folder: &Path) -> Result<(), InstallError> {
+    if cfg!(windows) || !matches!(target, Target::Wonderdraft { .. }) {
+        return Ok(());
+    }
+    let probe = folder.join(PROBE);
+    let create = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+    };
+    // `create_new` follows no link. One left by a check cut short is ours:
+    // remove it (the entry, never what a link points at) and try once more.
+    let made = match create() {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            std::fs::remove_file(&probe).and_then(|()| create())
+        }
+        other => other,
+    };
+    match made {
+        Ok(_) => Ok(std::fs::remove_file(&probe)?),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            Err(InstallError::NotWritable(folder.to_path_buf()))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The file `check_writable` makes and removes in a Wonderdraft folder.
+const PROBE: &str = ".cartouche-write-check";
+
+/// `path` as one word for a POSIX shell: in single quotes, each `'` written
+/// as `'\''`, so a pasted command can't split it or run anything in it.
+fn shell_quote(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
 }
 
 pub(crate) fn strip_bom(text: &str) -> &str {
@@ -676,6 +899,316 @@ mod tests {
         assert_eq!(names, ["Wonderdraft.exe", "Wonderdraft.pck", OVERRIDE]);
     }
 
+    /// A temporary macOS app: `Wonderdraft.app/Contents/MacOS/Wonderdraft`
+    /// and `Contents/Resources/Wonderdraft.pck`.
+    fn mac_setup() -> (tempfile::TempDir, PathBuf, StateDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("Wonderdraft.app");
+        let contents = app.join("Contents");
+        fs::create_dir_all(contents.join("MacOS")).unwrap();
+        fs::create_dir_all(contents.join("Resources")).unwrap();
+        fs::write(contents.join("MacOS").join("Wonderdraft"), b"").unwrap();
+        fs::write(contents.join("Resources").join("Wonderdraft.pck"), b"").unwrap();
+        let state = StateDir::at(tmp.path().join("state"));
+        (tmp, app, state)
+    }
+
+    /// Every path below `dir`, relative, sorted. Only the unix tests use it.
+    #[cfg(unix)]
+    fn tree(dir: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(folder) = pending.pop() {
+            for e in fs::read_dir(&folder).unwrap() {
+                let path = e.unwrap().path();
+                out.push(path.strip_prefix(dir).unwrap().display().to_string());
+                if path.is_dir() {
+                    pending.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn mac_app_is_a_target_and_inside_it_is_refused() {
+        let (_t, app, _state) = mac_setup();
+        let contents = app.join("Contents");
+        assert_eq!(
+            describe_target(&app).unwrap(),
+            Target::MacApp {
+                app: app.clone(),
+                exe: contents.join("MacOS").join("Wonderdraft"),
+                pck: contents.join("Resources").join("Wonderdraft.pck"),
+            }
+        );
+        for inside in [contents.clone(), contents.join("MacOS")] {
+            assert!(matches!(
+                describe_target(&inside),
+                Err(InstallError::MacBundle)
+            ));
+        }
+        // An app without Wonderdraft's pack is not a target.
+        fs::remove_file(contents.join("Resources").join("Wonderdraft.pck")).unwrap();
+        assert!(describe_target(&app).is_err());
+    }
+
+    /// A Linux Wonderdraft folder (`Wonderdraft.x86_64`), made read-only with `mode`.
+    #[cfg(unix)]
+    fn linux_setup() -> (tempfile::TempDir, PathBuf, StateDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Wonderdraft");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("Wonderdraft.x86_64"), b"").unwrap();
+        fs::write(dir.join("Wonderdraft.pck"), b"").unwrap();
+        let state = StateDir::at(tmp.path().join("state"));
+        (tmp, dir, state)
+    }
+
+    /// Root ignores mode bits, so the unwritable-folder tests can't show
+    /// anything when run as root: they skip.
+    #[cfg(unix)]
+    fn mode_bits_bind(dir: &Path) -> bool {
+        set_mode(dir, 0o555);
+        let probe = dir.join("root-check");
+        let root = fs::write(&probe, b"").is_ok();
+        let _ = fs::remove_file(&probe);
+        set_mode(dir, 0o755);
+        !root
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unwritable_folder_is_refused_and_nothing_changes() {
+        let (_t, dir, state) = linux_setup();
+        if !mode_bits_bind(&dir) {
+            return;
+        }
+        set_mode(&dir, 0o555);
+        let err = install(&dir, &state, &opts()).unwrap_err();
+        set_mode(&dir, 0o755);
+        assert!(
+            matches!(err, InstallError::NotWritable(ref p) if p == &dir),
+            "{err:?}"
+        );
+        let said = err.to_string();
+        assert!(
+            said.contains(&format!("sudo chown \"$USER\" -- '{}'", dir.display())),
+            "{said}"
+        );
+        assert!(!said.contains("-R"), "the folder only: {said}");
+        assert!(!dir.join(PROBE).exists());
+        assert!(said.contains("Nothing was changed."), "{said}");
+        assert!(!dir.join(OVERRIDE).exists());
+        assert!(
+            !state.root().exists(),
+            "nothing written in the state folder"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_from_an_unwritable_folder_is_refused() {
+        let (_t, dir, state) = linux_setup();
+        if !mode_bits_bind(&dir) {
+            return;
+        }
+        install(&dir, &state, &opts()).unwrap();
+        set_mode(&dir, 0o555);
+        let err = uninstall(&dir, &state, true).unwrap_err();
+        set_mode(&dir, 0o755);
+        assert!(
+            matches!(err, InstallError::NotWritable(ref p) if p == &dir),
+            "{err:?}"
+        );
+        assert!(dir.join(OVERRIDE).exists());
+        assert!(!removed_copy(&state).exists());
+    }
+
+    #[test]
+    fn permission_denied_maps_per_platform() {
+        let dir = Path::new("/opt/Wonderdraft");
+        let err = admin(
+            io::Error::from(io::ErrorKind::PermissionDenied),
+            &dir.join(OVERRIDE),
+        );
+        if cfg!(windows) {
+            assert!(matches!(err, InstallError::NeedsAdmin(_)), "{err:?}");
+        } else {
+            assert!(
+                matches!(err, InstallError::NotWritable(ref p) if p == dir),
+                "{err:?}"
+            );
+            assert!(!err.to_string().contains("administrator"));
+        }
+        let other = admin(
+            io::Error::from(io::ErrorKind::NotFound),
+            &dir.join(OVERRIDE),
+        );
+        assert!(matches!(other, InstallError::Io(_)), "{other:?}");
+    }
+
+    #[test]
+    fn the_chown_path_is_one_shell_word() {
+        assert_eq!(
+            shell_quote(Path::new("/opt/Wonderdraft")),
+            "'/opt/Wonderdraft'"
+        );
+        assert_eq!(
+            shell_quote(Path::new("/opt/Wonder draft $(x) `y`")),
+            "'/opt/Wonder draft $(x) `y`'"
+        );
+        assert_eq!(shell_quote(Path::new("/opt/it's")), "'/opt/it'\\''s'");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_loader_refresh_needs_no_write_in_a_locked_folder() {
+        // A Wonderdraft upgrade can give the folder back to root after
+        // install; override.cfg is already right, so refreshing the loader
+        // (prepare) and installing again still work.
+        let (_t, dir, state) = linux_setup();
+        if !mode_bits_bind(&dir) {
+            return;
+        }
+        install(&dir, &state, &opts()).unwrap();
+        fs::write(state.loader_script(), b"old").unwrap();
+        set_mode(&dir, 0o555);
+        let prepared = prepare(&dir, &state, &opts());
+        let again = install(&dir, &state, &opts());
+        set_mode(&dir, 0o755);
+        assert!(prepared.unwrap().loader_changed);
+        assert!(again.unwrap().unchanged);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_locked_folder_without_ours_has_nothing_to_uninstall() {
+        let (_t, dir, state) = linux_setup();
+        if !mode_bits_bind(&dir) {
+            return;
+        }
+        set_mode(&dir, 0o555);
+        let said = uninstall(&dir, &state, true);
+        set_mode(&dir, 0o755);
+        assert!(said.unwrap().contains("nothing to remove"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_leftover_write_check_does_not_block_install() {
+        let (_t, dir, state) = linux_setup();
+        fs::write(dir.join(PROBE), b"").unwrap();
+        install(&dir, &state, &opts()).unwrap();
+        assert!(!dir.join(PROBE).exists());
+        uninstall(&dir, &state, true).unwrap();
+        assert!(!dir.join(PROBE).exists());
+        assert!(!dir.join(OVERRIDE).exists());
+    }
+
+    #[test]
+    fn mac_uninstall_is_refused_while_wonderdraft_runs() {
+        // Uninstall removes the pack link a running Wonderdraft started on.
+        let (_t, app, _state) = mac_setup();
+        assert!(matches!(
+            refuse_running(&app, &|| true),
+            Err(InstallError::Running)
+        ));
+        assert!(refuse_running(&app, &not_running).is_ok());
+    }
+
+    #[test]
+    fn a_moved_mac_app_still_uninstalls_from_the_launch_folder() {
+        let (_t, app, state) = mac_setup();
+        let launch = state.mac_launch();
+        fs::create_dir_all(&launch).unwrap();
+        fs::write(
+            launch.join(OVERRIDE),
+            override_text("res://x/loader.gd", ""),
+        )
+        .unwrap();
+        // The app is gone (moved or deleted): never read or write inside it.
+        fs::remove_dir_all(&app).unwrap();
+        assert_eq!(override_dir(&app, &state), launch);
+        uninstall(&app, &state, false).unwrap();
+        assert!(!launch.join(OVERRIDE).exists());
+        assert!(!app.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mac_install_writes_only_in_the_state_folder() {
+        let (_t, app, state) = mac_setup();
+        let before = tree(&app);
+        let report = install(&app, &state, &opts()).unwrap();
+        let launch = state.mac_launch();
+        assert_eq!(report.override_path, launch.join(OVERRIDE));
+        assert_eq!(tree(&app), before, "nothing changes inside the app");
+        assert_eq!(
+            fs::read_to_string(launch.join(OVERRIDE)).unwrap(),
+            ours(&state)
+        );
+        let link = launch.join("Wonderdraft.pck");
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            app.join("Contents")
+                .join("Resources")
+                .join("Wonderdraft.pck")
+        );
+        assert_eq!(override_dir(&app, &state), launch);
+        assert_eq!(read_override(&launch).unwrap(), OverrideState::Ours);
+        // Again: unchanged, link kept.
+        assert!(install(&app, &state, &opts()).unwrap().unchanged);
+        // Running Wonderdraft is refused, as on Windows.
+        let running = || true;
+        assert!(matches!(
+            install(&app, &state, &InstallOpts { running: &running }),
+            Err(InstallError::Running)
+        ));
+        // Uninstall removes both files and the empty launch folder.
+        let said = uninstall(&app, &state, true).unwrap();
+        assert!(said.starts_with("Removed"), "{said}");
+        assert!(!launch.exists());
+        assert_eq!(tree(&app), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mac_install_refuses_a_copied_pack_and_fixes_a_stale_link() {
+        let (t, app, state) = mac_setup();
+        let launch = state.mac_launch();
+        fs::create_dir_all(&launch).unwrap();
+        // A real file where the link goes: never ours to replace.
+        fs::write(launch.join("Wonderdraft.pck"), b"copy").unwrap();
+        assert!(matches!(
+            install(&app, &state, &opts()),
+            Err(InstallError::NotATarget(_))
+        ));
+        assert_eq!(fs::read(launch.join("Wonderdraft.pck")).unwrap(), b"copy");
+        // A link to somewhere else (an app that moved) is replaced.
+        fs::remove_file(launch.join("Wonderdraft.pck")).unwrap();
+        std::os::unix::fs::symlink(t.path().join("old.pck"), launch.join("Wonderdraft.pck"))
+            .unwrap();
+        install(&app, &state, &opts()).unwrap();
+        assert_eq!(
+            fs::read_link(launch.join("Wonderdraft.pck")).unwrap(),
+            app.join("Contents")
+                .join("Resources")
+                .join("Wonderdraft.pck")
+        );
+    }
+
     #[test]
     fn install_is_idempotent() {
         let (_t, dir, state) = setup();
@@ -769,7 +1302,7 @@ mod tests {
             ));
             let err = install(&dir, &state, &opts()).unwrap_err();
             assert!(matches!(err, InstallError::MacBundle));
-            assert!(err.to_string().contains("app bundle"));
+            assert!(err.to_string().contains("inside a macOS app"));
             assert!(!dir.join(OVERRIDE).exists());
         }
         assert!(!state.root().exists());
@@ -894,12 +1427,19 @@ mod tests {
         // rewrite fails with PermissionDenied, as under Program Files
         // without administrator rights. (Rust's remove_file on Windows
         // ignores the read-only attribute, so uninstall can't be tested
-        // this way.)
+        // this way.) On macOS and Linux a read-only file can still be
+        // replaced by rename; the folder's permission decides, so the
+        // folder is made read-only there.
         let old = format!("{MARKER}. old\n\n[autoload]\n\nCartouche=\"*C:/old/loader.gd\"\n");
         fs::write(&path, &old).unwrap();
-        set_readonly(&path, true);
+        let locked = if cfg!(windows) {
+            path.clone()
+        } else {
+            dir.clone()
+        };
+        set_readonly(&locked, true);
         let installed = install(&dir, &state, &opts());
-        set_readonly(&path, false);
+        set_readonly(&locked, false);
         match installed {
             Err(InstallError::NeedsAdmin(p)) => assert_eq!(p, path),
             other => panic!("expected NeedsAdmin, got {other:?}"),
@@ -1076,7 +1616,7 @@ mod tests {
         // A plain file of ours with a hand-added section.
         let text = ours(&state) + "\n[display]\nwindow/size/width=1\n";
         fs::write(&path, &text).unwrap();
-        assert_eq!(uninstall_drops(&dir).unwrap(), ["display"]);
+        assert_eq!(uninstall_drops(&dir, &state).unwrap(), ["display"]);
         let said = uninstall(&dir, &state, true).unwrap();
         assert!(!path.exists());
         assert!(said.contains("[display]"), "{said}");

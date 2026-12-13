@@ -1,0 +1,37 @@
+Cartouche: a free, unofficial mod manager for Wonderdraft (Linux)
+=================================================================
+
+You need your own copy of Wonderdraft for Linux, installed in
+/opt/Wonderdraft (its .deb puts it there; its ZIP says to). Tested on
+Ubuntu 24.04 under WSL2; other distributions are not tested yet.
+
+1. Close Wonderdraft.
+2. Install Cartouche:  sudo apt install ./cartouche-X.Y.Z-linux-amd64.deb
+   (compare its SHA-256 with SHA256SUMS from the release page first:
+   sha256sum cartouche-X.Y.Z-linux-amd64.deb).
+3. Make sure the folder /opt/Wonderdraft is yours. If you are the
+   computer's first user, Wonderdraft's .deb usually does that. If
+   Cartouche says it can't write there, run once:
+   sudo chown "$USER" /opt/Wonderdraft
+   (the folder only; Wonderdraft's files stay as they are). Cartouche
+   never asks for root itself.
+4. Open Cartouche (from your applications menu, or cartouche-manager in a
+   terminal). It offers /opt/Wonderdraft; press Install loader. It adds one
+   file, override.cfg, beside Wonderdraft and changes no program file.
+5. Add mods, then start Wonderdraft as usual or from Cartouche: your mods
+   load either way.
+
+WSL over Remote Desktop: if Cartouche's or Wonderdraft's window doesn't
+appear (a taskbar icon but no window), WSL is placing it off your screen.
+Run wsl --shutdown in Windows from inside the Remote Desktop session, then
+open Cartouche again. It can happen again for the next window.
+
+Updating: when Cartouche says a newer version is out, download the new
+.deb from the release page and install it the same way.
+
+Back to plain Wonderdraft: close Wonderdraft, then press Uninstall in
+Cartouche. Removing Cartouche (sudo apt remove cartouche) does not remove
+override.cfg. Your mods and their data stay in ~/.cartouche.
+
+Unofficial: not made, sponsored or endorsed by Megasploot or Tailwind
+Games, LLC. Includes no Wonderdraft software, scripts, maps or art.

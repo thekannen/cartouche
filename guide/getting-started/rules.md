@@ -10,7 +10,8 @@ Wonderdraft's author and its users. Every mod follows them, listed or not.
 
 - **Ship Wonderdraft's files.** No part of Wonderdraft goes in a mod: not
   its program or pack, not its scripts, not its art. Cartouche refuses
-  packages holding `Wonderdraft.exe` or `Wonderdraft.pck`.
+  packages holding `Wonderdraft.exe`, `Wonderdraft.x86_64` or
+  `Wonderdraft.pck`.
 - **Extract Wonderdraft's art.** Nothing that reads Wonderdraft's own
   textures, symbols or other built-in art out of its pack, or saves them
   anywhere.

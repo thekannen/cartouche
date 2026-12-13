@@ -44,22 +44,29 @@ def _index_links(guide: pathlib.Path) -> list[pathlib.Path]:
     return found
 
 
+def _by_name(path: pathlib.Path) -> tuple[str, str]:
+    """One page order on every system: Windows compares paths without case,
+    macOS and Linux with it, so `sorted` alone gives different files."""
+    text = path.as_posix()
+    return (text.casefold(), text)
+
+
 def pages(guide: pathlib.Path) -> list[pathlib.Path]:
     """Every Markdown page, in reading order: the index; each section, its
     pages in the order the index links them, then the others by name; the rest."""
     if not (guide / "README.md").is_file():
-        return sorted(guide.rglob("*.md"))
+        return sorted(guide.rglob("*.md"), key=_by_name)
     linked = _index_links(guide)
     ordered = [guide / "README.md"]
     for section in SECTIONS:
         folder = guide / section
         if not folder.is_dir():
             continue
-        found = sorted(folder.rglob("*.md"))
+        found = sorted(folder.rglob("*.md"), key=_by_name)
         first = [p for p in found if p.resolve() in linked]
         first.sort(key=lambda p: linked.index(p.resolve()))
         ordered += first + [p for p in found if p not in first]
-    rest = sorted(p for p in guide.rglob("*.md") if p not in ordered)
+    rest = sorted((p for p in guide.rglob("*.md") if p not in ordered), key=_by_name)
     return ordered + rest
 
 

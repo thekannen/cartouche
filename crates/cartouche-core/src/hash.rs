@@ -89,17 +89,19 @@ fn hex(bytes: &[u8]) -> String {
 
 /// A symlink or a junction (any reparse point), not followed.
 pub(crate) fn is_link(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
+    meta.file_type().is_symlink() || is_reparse_point(meta)
+}
+
+#[cfg(windows)]
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// Junctions and other reparse points exist only on Windows.
+#[cfg(not(windows))]
+fn is_reparse_point(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
@@ -153,8 +155,9 @@ fn list_files(
             subdirs.push(child);
         } else if meta.is_file() {
             let name = name.to_string_lossy();
-            if name.eq_ignore_ascii_case("Wonderdraft.exe")
-                || name.eq_ignore_ascii_case("Wonderdraft.pck")
+            if ["Wonderdraft.exe", "Wonderdraft.pck", "Wonderdraft.x86_64"]
+                .iter()
+                .any(|own| name.eq_ignore_ascii_case(own))
             {
                 return Err(HashError::WonderdraftFile(path));
             }

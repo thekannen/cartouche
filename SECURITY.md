@@ -19,7 +19,10 @@ community list, the list's own SECURITY.md says how it gets blocked.
 - **Administrator rights** are asked for once, to write `override.cfg`
   beside Wonderdraft when its folder is protected (Program Files). The
   manager runs `cartouche.exe` from its own folder for that, so keep both
-  programs in a folder only you can change.
+  programs in a folder only you can change. On macOS and Linux Cartouche
+  never asks for root: on Linux, if it can't write beside Wonderdraft, it
+  changes nothing and shows the `chown` command that makes the folder (not
+  Wonderdraft's files) yours.
 - **Downloads** are HTTPS only. A mod from the community list must come from
   the listed GitHub repository's own release, and its ZIP must match the
   release's SHA-256. A mod from a pasted link is checked against its
@@ -30,7 +33,8 @@ community list, the list's own SECURITY.md says how it gets blocked.
   adds a hash once VirusTotal knows the file and no engine flags it as
   malicious; that is a check, not a security review. Cartouche asks you
   first, downloads it from the mod's own GitHub release, checks the hash,
-  and unpacks it into a folder it owns under `%LOCALAPPDATA%\Cartouche`,
+  and unpacks it into a folder it owns under `%LOCALAPPDATA%\Cartouche`
+  (Windows only),
   never into the mod's folder. **It never starts the program.** Once you
   run it, it has your permissions. Cartouche offers only companions in the
   last approvals it read: while the list can't be reached, it keeps using

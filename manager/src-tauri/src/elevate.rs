@@ -6,6 +6,10 @@
 //! real UAC prompt in this task (the unit tests cover argument quoting and
 //! the error mapping; the elevated run itself is checked live in Task 10).
 
+// Only Windows elevates: on macOS and Linux every file Cartouche writes is
+// in the state folder or a folder the owner already writes.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use std::path::PathBuf;
 
 /// Windows' `ERROR_CANCELLED`: the owner said no at the UAC prompt.

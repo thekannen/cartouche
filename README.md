@@ -36,18 +36,9 @@ Megasploot or Tailwind Games, LLC.
 
 ## Install
 
-Windows, with your own copy of Wonderdraft.
+Windows, macOS or Linux, with your own copy of Wonderdraft.
 
-> **Windows only, for now.**
->
-> - **Linux:** not yet. The loader has run with Linux Wonderdraft in our
->   own tests, but the manager that installs it is a Windows program. The
->   `cartouche-linux-x64` file on the release page is for the community
->   mod list's automatic checks, not for installing mods.
-> - **macOS:** not supported. Any mod loader for Wonderdraft has to start
->   from a settings file placed beside Wonderdraft's program, and on macOS
->   that folder is inside the signed app. Cartouche never changes
->   Wonderdraft itself, so on a Mac there is nowhere for it to go.
+### Windows
 
 1. **Download** the latest `cartouche-<version>-windows-x64.zip` from
    [Releases](https://github.com/thekannen/cartouche/releases/latest).
@@ -60,8 +51,8 @@ Windows, with your own copy of Wonderdraft.
    Cartouche**: choose your Wonderdraft folder (it offers
    `C:\Program Files\Wonderdraft` when it finds it), then press
    **Install loader**. Windows asks for administrator rights once.
-4. **Start Wonderdraft once** (**Start Wonderdraft** on Cartouche's
-   Wonderdraft page does it), then come back to Cartouche. It notes your
+4. **Start Wonderdraft once** (**Start Wonderdraft** at the top of
+   Cartouche's window does it), then come back to Cartouche. It notes your
    Wonderdraft version.
 5. **Add mods.** Choose **Install Mod…**, turn the mod on, and choose
    **Mods ▸ Restart Wonderdraft to Apply** in Wonderdraft.
@@ -71,6 +62,45 @@ Windows, with your own copy of Wonderdraft.
 > **Run anyway** (on some versions, **More info** first). To check your
 > download, compare the ZIP's SHA-256 with `SHA256SUMS` on the release
 > page. The full steps, including updating and uninstalling, are in [INSTALL.txt](packaging/INSTALL.txt).
+
+### macOS
+
+1. **Download** the latest `cartouche-<version>-macos-universal.zip` from
+   [Releases](https://github.com/thekannen/cartouche/releases/latest). It
+   runs on Intel and Apple Silicon Macs.
+2. **Unzip it** and drag **Cartouche.app** into Applications.
+3. **Open Cartouche.** It offers `/Applications/Wonderdraft.app`; choose
+   it, then press **Install loader**. Nothing inside Wonderdraft.app
+   changes: Cartouche keeps its files in `~/.cartouche`.
+4. **Start Wonderdraft from Cartouche** (**Start Wonderdraft** at the top
+   of its window) whenever you want your mods. Opening Wonderdraft from the
+   Dock or Finder starts it without mods.
+5. **Add mods** as on Windows.
+
+The Mac app is signed and notarized. The full steps are in
+[INSTALL-macos.txt](packaging/INSTALL-macos.txt).
+
+### Linux
+
+1. **Download** the latest `cartouche-<version>-linux-amd64.deb` from
+   [Releases](https://github.com/thekannen/cartouche/releases/latest). It is
+   for 64-bit Ubuntu and other Debian-based systems.
+2. **Install it:** `sudo apt install ./cartouche-<version>-linux-amd64.deb`.
+3. **Open Cartouche** from your applications menu. It offers
+   `/opt/Wonderdraft`, where Wonderdraft's own `.deb` installs it; press
+   **Install loader**. If Cartouche says it can't write there, make the
+   folder yours with `sudo chown "$USER" /opt/Wonderdraft` and try again.
+   Cartouche never asks for root itself.
+4. **Start Wonderdraft** as usual or from Cartouche: your mods load either
+   way.
+5. **Add mods** as on Windows.
+
+Cartouche was tested on Ubuntu 24.04 (under WSL2); see
+KNOWN_LIMITATIONS.md for what was not, and for a WSL quirk over Remote
+Desktop. The full steps are in
+`/usr/share/doc/cartouche/INSTALL.txt` once installed. The
+`cartouche-linux-x64` file on the release page is the command line alone,
+for the community mod list's automatic checks.
 
 **After a Wonderdraft update,** open Cartouche once (**Mods ▸ Manage
 Mods…**), then restart Wonderdraft.

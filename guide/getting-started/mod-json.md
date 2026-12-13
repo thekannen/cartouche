@@ -19,7 +19,7 @@ The short file that tells Cartouche what your mod is called, which script starts
 ```
 
 `id`, `name`, `version`, `entry` and `supported_wonderdraft` are required.
-`app`, `icon`, `repo` and `docs` are optional.
+`app`, `icon`, `repo`, `docs` and `platforms` are optional.
 
 ## The fields
 
@@ -56,6 +56,13 @@ still runs.
 to it.
 
 **docs**: an `https://` page about your mod. The manager shows a link to it.
+
+**platforms**: the systems your mod runs on, such as `["windows"]`. Leave
+it out if your mod runs everywhere: plain GDScript runs on Windows, macOS
+and Linux alike. Add it only if your mod needs something one system has,
+such as a companion program (Windows only for now). Cartouche won't install
+your mod on a system it doesn't list, and Browse shows "Windows only"
+instead of **Install** there.
 
 > **Note:** Every file and folder name in your mod must be plain ASCII. A
 > name such as `café.png` refuses the whole mod.

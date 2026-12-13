@@ -1,0 +1,18 @@
+{
+  "$schema": "../ui/node_modules/@tauri-apps/cli/config.schema.json",
+  "mainBinaryName": "cartouche-manager",
+  "bundle": {
+    "active": true,
+    "targets": ["deb"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.png"],
+    "category": "Utility",
+    "longDescription": "Cartouche installs and starts mods for Wonderdraft. It is free and unofficial: not made, sponsored or endorsed by Megasploot or Tailwind Games, LLC. You need your own copy of Wonderdraft.",
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/share/doc/cartouche/INSTALL.txt": "linux/INSTALL.txt"
+        }
+      }
+    }
+  }
+}

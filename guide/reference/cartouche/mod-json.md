@@ -36,6 +36,7 @@ below. Fields Cartouche does not know are ignored.
 | `icon` | String | no | A PNG inside the mod's folder, with the same path rules as `entry` but ending in `.png`. Shown in the manager and in Wonderdraft. A square 64×64 image works best. |
 | `repo` | String | no | A GitHub repository as `owner/name`. The manager links to it. |
 | `docs` | String | no | An `https://` page with your mod's documentation, with no user name or password and no spaces around it. |
+| `platforms` | Array of String | no | The systems your mod runs on: any of `"windows"`, `"macos"` and `"linux"`, each once. Leave it out when your mod runs everywhere, as plain GDScript does. Cartouche won't install a mod on a system it doesn't list, and Browse says which systems it's for. |
 
 A release `mod.json`, the copy you attach to a release next to the ZIP, has
 two more fields. See [Sharing your mod](../../getting-started/sharing.md).
@@ -80,6 +81,9 @@ check-listing` reports what is wrong.
 | `docs must be an https:// address without credentials` | `docs` is not a plain `https://` address. |
 | `this mod is for "x": Cartouche runs Wonderdraft mods` | `app` names something other than `wonderdraft`. |
 | `bad icon: "x": <why>` | The icon path breaks a rule, as for `entry`; `not a .png file` if it doesn't end in `.png`. |
+| `platforms must name at least one of windows, macos, linux` | `platforms` is `[]`. Leave the field out instead to mean every system. |
+| `platforms: "x" is not one of windows, macos, linux` | A name in `platforms` is misspelled or in capitals. |
+| `platforms: "x" is listed twice` | A system appears twice in `platforms`. |
 | `non-ASCII path in mod folder: x` | A file or folder name in the mod has a character outside ASCII. Rename it. |
 | `The release manifest needs "sha256": the ZIP's SHA-256 as 64 hex digits.` | A release manifest without a usable `sha256`. |
 
@@ -102,8 +106,8 @@ on the mod's details in the manager, in `cartouche validate`
 - Version-control folders (`.git`, `.hg`, `.svn` and the like) are skipped,
   both in `cartouche validate` and when Cartouche installs a ZIP.
 - In a ZIP, `mod.json` must be at the root or inside one top folder.
-- Cartouche refuses a package that contains a file named `Wonderdraft.exe`
-  or `Wonderdraft.pck`.
+- Cartouche refuses a package that contains a file named `Wonderdraft.exe`,
+  `Wonderdraft.x86_64` or `Wonderdraft.pck`.
 
 ## When a mod runs
 

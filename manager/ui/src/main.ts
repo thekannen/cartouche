@@ -20,7 +20,7 @@ import {
   type CompanionOffer,
   type CompanionResult,
 } from "./companion";
-import { setupStep, showSetup } from "./setup";
+import { platformOf, setupStep, showSetup } from "./setup";
 import pkg from "../package.json";
 
 type LoaderState =
@@ -100,6 +100,12 @@ interface Overview {
   rows: Row[];
   last_run: LastRun | null;
   notice: string | null;
+  /** A macOS app: mods load only when Cartouche starts Wonderdraft. */
+  start_needed: boolean;
+  /** Start would start Wonderdraft with Cartouche. */
+  can_start: boolean;
+  /** Wonderdraft is running now. */
+  running: boolean;
   /** Nothing changed: the first-use notice must be accepted first. */
   needs_notice: boolean;
 }
@@ -150,7 +156,7 @@ async function run(command: string, args: Record<string, unknown> = {}): Promise
     const changed = CHANGES.has(command) && !o.needs_notice;
     const setUp = justSetUp;
     justSetUp = false;
-    say(o.notice ?? (setUp ? SET_UP : changed ? "Changes apply the next time Wonderdraft starts." : null), "notice");
+    say(o.notice ?? (setUp ? SET_UP : changed ? "Changes apply the next time you start Wonderdraft." : null), "notice");
     return o;
   } catch (e) {
     say(String(e), "error");
@@ -166,6 +172,14 @@ async function run(command: string, args: Record<string, unknown> = {}): Promise
     document.body.classList.remove("busy");
   }
 }
+
+const PLATFORM = platformOf(navigator.userAgent);
+/** macOS: Wonderdraft is an app, which the folder picker shows as a file. */
+const MAC = PLATFORM === "mac";
+const WINDOWS = PLATFORM === "windows";
+/** What the owner chooses: an app on macOS, a folder elsewhere. */
+const PLACE = MAC ? "Wonderdraft app" : "Wonderdraft folder";
+const SEP = WINDOWS ? "\\" : "/";
 
 const showTerms = bindTerms();
 const noticeDialog = $<HTMLDialogElement>("notice-dialog");
@@ -197,7 +211,17 @@ async function turnOn(command: "set_enabled" | "force", args: Record<string, unk
 }
 
 async function chooseFolder(): Promise<void> {
-  const picked = await open({ directory: true, multiple: false, title: "Choose the Wonderdraft folder" });
+  const picked = await open(
+    MAC
+      ? {
+          directory: false,
+          multiple: false,
+          title: "Choose Wonderdraft",
+          defaultPath: "/Applications",
+          filters: [{ name: "Applications", extensions: ["app"] }],
+        }
+      : { directory: true, multiple: false, title: "Choose the Wonderdraft folder" },
+  );
   if (typeof picked === "string") await run("set_install_dir", { path: picked });
 }
 
@@ -397,7 +421,6 @@ modConfirm.addEventListener("click", () => {
 });
 
 function drawDir(o: Overview): void {
-  $<HTMLButtonElement>("start-wonderdraft").disabled = !o.install_dir;
   const line = $("dir-line");
   line.replaceChildren(el("span", { className: "label", textContent: "Wonderdraft:" }));
   if (o.install_dir) {
@@ -410,19 +433,19 @@ function drawDir(o: Overview): void {
     );
     return;
   }
-  line.append(el("span", { className: "muted", textContent: "no folder chosen yet." }));
+  line.append(el("span", { className: "muted", textContent: MAC ? "not chosen yet." : "no folder chosen yet." }));
   if (o.default_install_dir) {
     const dir = o.default_install_dir;
     line.append(button(`Use ${dir}`, () => run("set_install_dir", { path: dir })));
   }
-  line.append(button("Choose folder…", chooseFolder));
+  line.append(button(MAC ? "Choose Wonderdraft…" : "Choose folder…", chooseFolder));
 }
 
 function drawLoader(o: Overview): void {
   const line = $("loader-line");
   line.replaceChildren(el("span", { className: "label", textContent: "Loader:" }));
   if (!o.install_dir) {
-    line.append(el("span", { className: "muted", textContent: "choose the Wonderdraft folder first." }));
+    line.append(el("span", { className: "muted", textContent: `choose the ${PLACE} first.` }));
     return;
   }
   switch (o.loader.kind) {
@@ -463,7 +486,7 @@ function drawVersion(o: Overview): void {
     line.append(
       el("span", {
         className: "muted",
-        textContent: "unknown: no Wonderdraft executable is known for this folder.",
+        textContent: `unknown: no Wonderdraft executable is known for this ${MAC ? "app" : "folder"}.`,
       }),
     );
     return;
@@ -656,7 +679,7 @@ function drawRows(o: Overview): void {
   $("mod-count").textContent = `${installed} installed · ${o.rows.filter((r) => r.enabled).length} enabled`;
   $("rows-hint").textContent =
     o.rows.length === 0
-      ? `No mods yet. Put each mod in its own folder in ${o.state_dir}\\mods.`
+      ? `No mods yet. Put each mod in its own folder in ${o.state_dir}${SEP}mods.`
       : shown.length === 0
         ? "No mod matches the search."
         : "";
@@ -768,12 +791,17 @@ function drawSetup(o: Overview): void {
     folder.append(
       el("span", { textContent: "Found:" }),
       el("span", { className: "path", textContent: dir }),
-      button("Use this folder", () => run("set_install_dir", { path: dir }), "primary"),
+      button(MAC ? "Use this app" : "Use this folder", () => run("set_install_dir", { path: dir }), "primary"),
       button("Choose another…", chooseFolder, "quiet"),
     );
   } else {
     folder.append(
-      el("span", { className: "muted", textContent: "Choose the folder that has Wonderdraft.exe." }),
+      el("span", {
+        className: "muted",
+        textContent: MAC
+          ? "Choose Wonderdraft.app."
+          : `Choose the folder that has ${WINDOWS ? "Wonderdraft.exe" : "Wonderdraft.x86_64"}.`,
+      }),
       button("Choose folder…", chooseFolder, "primary"),
     );
   }
@@ -782,7 +810,7 @@ function drawSetup(o: Overview): void {
   const loader = $("setup-loader-line");
   loader.replaceChildren();
   if (step === "folder") {
-    loader.append(el("span", { className: "muted", textContent: "Choose the folder first." }));
+    loader.append(el("span", { className: "muted", textContent: MAC ? "Choose Wonderdraft first." : "Choose the folder first." }));
   } else if (o.loader.kind === "absent") {
     loader.append(button("Install loader", () => run("install"), "primary"));
   }
@@ -794,7 +822,7 @@ function drawChip(o: Overview): void {
   let text: string;
   let kind: string;
   if (!o.install_dir) {
-    text = "Wonderdraft folder not chosen";
+    text = `${PLACE} not chosen`;
     kind = "unknown";
   } else if (o.loader.kind === "ours" && !o.loader_current) {
     text = "Loader update available";
@@ -820,11 +848,40 @@ function drawLastRun(o: Overview): void {
     : "Last start: none";
 }
 
+let runningTimer: number | undefined;
+
+/** Cartouche is how Wonderdraft starts with mods: one button, on every view. */
+function drawStart(o: Overview): void {
+  const start = $<HTMLButtonElement>("start-wonderdraft");
+  const hint = $("start-hint");
+  start.hidden = !o.install_dir;
+  start.disabled = o.running || !o.can_start;
+  if (!o.install_dir) {
+    hint.textContent = "";
+  } else if (o.running) {
+    hint.textContent = "Wonderdraft is running";
+  } else if (!o.can_start) {
+    hint.textContent = "Wonderdraft's executable was not found";
+  } else if (o.loader.kind !== "ours") {
+    hint.textContent = "Install the loader to start with mods";
+  } else {
+    hint.textContent = "";
+  }
+  // While Wonderdraft runs, look again now and then, so the button comes back
+  // when it quits even if this window never gets the focus.
+  window.clearTimeout(runningTimer);
+  if (o.running) runningTimer = window.setTimeout(refresh, 5000);
+  start.title = o.start_needed
+    ? "On macOS, mods load only when Wonderdraft is started from Cartouche."
+    : "Starts Wonderdraft with your mods.";
+}
+
 function draw(o: Overview): void {
   lastOverview = o;
   currentVersion = o.version;
   drawSetup(o);
   drawChip(o);
+  drawStart(o);
   drawDir(o);
   drawLoader(o);
   drawVersion(o);
@@ -879,6 +936,9 @@ async function checkAppUpdate(manual = false): Promise<void> {
       const version = found.available;
       $("app-update-text").textContent = `Cartouche ${version} is out.`;
       $<HTMLButtonElement>("app-update-now").onclick = () => confirmAppUpdate(version);
+      // Update now installs the Windows zip; on macOS and Linux the new
+      // version comes from the release page.
+      $("app-update-now").hidden = !WINDOWS;
       $<HTMLButtonElement>("app-update-page").onclick = () =>
         void invoke("open_release", { version }).catch((e) => say(String(e), "error"));
       status.textContent = `Cartouche ${version} is available (you have ${found.current}).`;
@@ -979,6 +1039,22 @@ $("app-update-hide").addEventListener("click", () => {
   notice.hidden = true;
 });
 $("app-version").textContent = `Cartouche v${pkg.version}`;
+// On macOS mods load only when Cartouche starts Wonderdraft; elsewhere
+// override.cfg loads them however Wonderdraft starts.
+$("install-subtitle").textContent = MAC ? "Wonderdraft app and loader" : "Install folder and loader";
+if (!WINDOWS && !MAC) {
+  $("setup-loader-hint").textContent =
+    "Adds one file, override.cfg, beside Wonderdraft; it changes no program file. Close Wonderdraft first.";
+}
+if (MAC) {
+  $("setup-folder-name").textContent = "Wonderdraft app";
+  $("setup-loader-hint").textContent =
+    "Writes override.cfg into Cartouche's own folder; nothing inside Wonderdraft.app changes. " +
+    "Mods then load when you start Wonderdraft from Cartouche.";
+}
+$("about-start").textContent = MAC
+  ? "On macOS, start Wonderdraft from Cartouche to play with your mods: opening it from the Dock or Finder starts it without mods."
+  : "Start Wonderdraft from Cartouche or as usual: your mods load either way.";
 $<HTMLInputElement>("mod-search").addEventListener("input", (event) => {
   searchText = (event.target as HTMLInputElement).value;
   if (lastOverview) drawRows(lastOverview);
@@ -1014,14 +1090,29 @@ $("open-log").addEventListener("click", () => run("open_log"));
 $("open-mods").addEventListener("click", () => run("open_mods_folder"));
 // Pick up a new last_run.json when the owner comes back to the window.
 // Redraws only: a message on screen stays until the next action.
-window.addEventListener("focus", async () => {
-  if (busy || dialogOpen()) return;
+/** Redraws from a fresh overview, unless something is in progress. While
+ * Wonderdraft runs, it looks again every 5 s so the Start button comes back. */
+async function refresh(): Promise<void> {
+  if (busy || dialogOpen()) {
+    if (lastOverview?.running) runningTimer = window.setTimeout(refresh, 5000);
+    return;
+  }
   try {
-    draw(await invoke<Overview>("overview"));
+    const o = await invoke<Overview>("overview");
+    draw(o);
+    // Overview may have news (the loader refreshed after Wonderdraft quit);
+    // the same notice again is not repeated.
+    if (o.notice && o.notice !== lastRefreshNotice) say(o.notice, "notice");
+    lastRefreshNotice = o.notice ?? null;
   } catch (e) {
     say(String(e), "error");
+    // Keep looking while Wonderdraft runs: draw, which re-arms, did not run.
+    window.clearTimeout(runningTimer);
+    if (lastOverview?.running) runningTimer = window.setTimeout(refresh, 5000);
   }
-});
+}
+let lastRefreshNotice: string | null = null;
+window.addEventListener("focus", () => void refresh());
 void run("overview").then(async () => {
   void checkAppUpdate();
   await checkUpdates();

@@ -24,8 +24,9 @@ my-mod-1.0.0.zip
 ```
 
 Version-control folders such as `.git` are ignored, so zipping a checkout
-is fine. Cartouche refuses a ZIP that holds a file named `Wonderdraft.exe`
-or `Wonderdraft.pck`, or a `mod.json` deeper than one folder down.
+is fine. Cartouche refuses a ZIP that holds a file named `Wonderdraft.exe`,
+`Wonderdraft.x86_64` or `Wonderdraft.pck`, or a `mod.json` deeper than one
+folder down.
 
 That ZIP is already shareable. A user chooses **Install Mod…** in Cartouche
 and picks the file, reviews what it holds, and installs it. New mods start
@@ -59,6 +60,9 @@ Windows:
 ```
 certutil -hashfile my-mod-1.0.0.zip SHA256
 ```
+
+On macOS, `shasum -a 256 my-mod-1.0.0.zip`; on Linux,
+`sha256sum my-mod-1.0.0.zip`.
 
 Users paste the release `mod.json`'s address into **Install Mod…**.
 Cartouche downloads the ZIP and checks it against `sha256` before unpacking

@@ -49,6 +49,12 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(names[-1], "contributing.md")
         self.assertEqual(len(names), len(set(names)))
 
+    def test_unlinked_pages_sort_without_case_on_every_system(self):
+        self.write("reference/LandSprite.md", "# LandSprite\n\nA symbol.\n")
+        self.write("reference/Landmass.md", "# Landmass\n\nThe land.\n")
+        names = [p.relative_to(self.guide).as_posix() for p in bl.pages(self.guide)]
+        self.assertLess(names.index("reference/Landmass.md"), names.index("reference/LandSprite.md"))
+
     def test_full_concatenates_in_index_order(self):
         full = bl.render_full(self.guide)
         order = [full.index(f"<!-- guide/{n} -->") for n in

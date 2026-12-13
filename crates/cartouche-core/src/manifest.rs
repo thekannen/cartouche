@@ -26,6 +26,10 @@ pub struct Manifest {
     /// read only by `icon_bytes`, and a problem with it is a warning.
     #[serde(default)]
     pub icon: Option<String>,
+    /// Optional: the systems the mod runs on (`windows`, `macos`, `linux`).
+    /// None means every system (`platform`).
+    #[serde(default)]
+    pub platforms: Option<Vec<String>>,
 }
 
 /// The largest icon file read (256 KB).
@@ -58,6 +62,8 @@ pub enum ManifestError {
     OtherApp(String),
     #[error("bad icon: {0}")]
     BadIcon(String),
+    #[error("{0}")]
+    BadPlatforms(String),
     #[error("non-ASCII path in mod folder: {0}")]
     NonAsciiPath(String),
     #[error("cannot read mod folder: {0}")]
@@ -129,6 +135,13 @@ fn checked(mod_dir: &Path, manifest: Manifest, skip_vcs: bool) -> Result<Manifes
     }
     if let Some(icon) = &manifest.icon {
         check_rel_path(icon, ".png").map_err(ManifestError::BadIcon)?;
+    }
+    if let Some(problem) = manifest
+        .platforms
+        .as_deref()
+        .and_then(crate::platform::problem)
+    {
+        return Err(ManifestError::BadPlatforms(problem));
     }
     check_rel_path(&manifest.entry, ".gd").map_err(ManifestError::BadEntry)?;
     if !mod_dir.join(&manifest.entry).is_file() {
@@ -426,6 +439,38 @@ mod tests {
             let (_r, dir) = make("example-hello", &with("docs", bad));
             assert_eq!(load(&dir), Err(ManifestError::BadDocs), "{bad}");
         }
+    }
+
+    #[test]
+    fn platforms_are_optional_and_checked() {
+        let (_r, dir) = make("example-hello", EXAMPLE);
+        assert_eq!(load(&dir).unwrap().platforms, None);
+        let (_r, dir) = make(
+            "example-hello",
+            &with("platforms", r#"["windows","linux"]"#),
+        );
+        assert_eq!(
+            load(&dir).unwrap().platforms,
+            Some(vec!["windows".to_string(), "linux".to_string()])
+        );
+        for bad in [
+            r#"[]"#,
+            r#"["Windows"]"#,
+            r#"["bsd"]"#,
+            r#"["macos","macos"]"#,
+        ] {
+            let (_r, dir) = make("example-hello", &with("platforms", bad));
+            assert!(
+                matches!(load(&dir), Err(ManifestError::BadPlatforms(_))),
+                "{bad}"
+            );
+            assert!(
+                matches!(check_package(&dir), Err(ManifestError::BadPlatforms(_))),
+                "{bad}"
+            );
+        }
+        let (_r, dir) = make("example-hello", &with("platforms", r#""windows""#));
+        assert!(matches!(load(&dir), Err(ManifestError::BadJson(_))));
     }
 
     #[test]

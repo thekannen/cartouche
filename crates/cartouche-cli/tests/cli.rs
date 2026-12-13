@@ -613,6 +613,29 @@ fn check_listing_passes_a_good_release_offline() {
     assert!(stdout(&out).contains("passed"), "{}", stdout(&out));
 }
 
+/// The list entry's platforms must match the release's (here: none).
+#[cfg(debug_assertions)]
+#[test]
+fn check_listing_compares_platforms() {
+    let release = release_dir(&[], DOWNLOAD);
+    let out = check_listing(
+        release.path(),
+        &["x/hello", "--id", "hello", "--platforms", "windows,linux"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let said = stdout(&out);
+    assert!(
+        said.contains("platforms windows, linux") && said.contains("every system"),
+        "{said}"
+    );
+    let out = check_listing(
+        release.path(),
+        &["x/hello", "--id", "hello", "--platforms", "bsd"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout(&out).contains("not one of"), "{}", stdout(&out));
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn check_listing_refuses_native_code_and_other_repos_with_exit_1() {

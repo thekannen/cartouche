@@ -1,7 +1,8 @@
 Cartouche: a free, unofficial mod manager for Wonderdraft
 =========================================================
 
-Windows only. You need your own copy of Wonderdraft.
+This is the Windows package (macOS: INSTALL-macos.txt in the macOS
+package). You need your own copy of Wonderdraft.
 
 1. Close Wonderdraft.
 2. Unzip it into a folder where you keep programs, such as C:\Tools: that

@@ -1,5 +1,48 @@
 # Changelog
 
+## 1.2.0 - 2026-12-13
+
+Cartouche now runs on macOS and Linux, and it can start Wonderdraft for you.
+
+- **macOS.** A universal Cartouche.app for Intel and Apple Silicon Macs,
+  signed and notarized. Nothing inside Wonderdraft.app is changed: Cartouche
+  keeps its files in `~/.cartouche` and starts Wonderdraft with your mods
+  from its own window. Opening Wonderdraft from the Dock or Finder starts it
+  without mods. See `packaging/INSTALL-macos.txt`.
+- **Linux.** A `.deb` for 64-bit Ubuntu and Debian-based systems, for
+  Wonderdraft in `/opt/Wonderdraft`. Cartouche adds `override.cfg` there as
+  on Windows, so starting Wonderdraft as usual loads your mods. It never
+  asks for root: if it can't write in the folder, it changes nothing and
+  shows the `chown` command that makes the folder yours. Tested with
+  Wonderdraft on Ubuntu 24.04 under WSL2: installing with apt, the window,
+  the loader, a mod from Browse, Manage Mods… and Restart to Apply, and
+  the command line.
+  Install notes are in `/usr/share/doc/cartouche/INSTALL.txt`.
+- **Start Wonderdraft** sits at the top of Cartouche's window on every page.
+  While Wonderdraft runs it is off and says "Wonderdraft is running"; it
+  comes back when Wonderdraft quits. Before the loader is installed it
+  starts Wonderdraft without mods and says so. On Windows, starting
+  Wonderdraft as usual still loads your mods.
+- **Install Mod…** is a plain button now.
+- **Restart Wonderdraft to Apply** on macOS brings Wonderdraft back with
+  your mods. On a Mac, Manage Mods… and the restart run Cartouche natively,
+  not under Rosetta.
+- Companion programs are offered only on Windows, where they run. A Mac
+  or Linux computer shows "Its program is not made for this computer."
+- **Mods can say which systems they run on** with `platforms` in `mod.json`,
+  such as `["windows"]`. A mod without it runs everywhere, as plain GDScript
+  does. Browse shows "Windows only" instead of **Install** for a mod that
+  doesn't run on your computer, and Cartouche refuses to install it from a
+  link or a ZIP. The community list's check makes sure a list entry says the
+  same as the mod's release (`cartouche check-listing --platforms`).
+- Cartouche refuses a mod package holding `Wonderdraft.x86_64`, as it does
+  `Wonderdraft.exe` and `Wonderdraft.pck`.
+- On macOS and Linux, **Update now** is not offered: the banner links to the
+  release page. Update by replacing Cartouche.app, or by installing the new
+  `.deb`.
+- Uninstall's note about a section another tool added to `override.cfg`
+  no longer has a gap in the middle of the sentence.
+
 ## 1.1.0 - 2026-12-06
 
 A mod installed from the community list may come with a companion program: a

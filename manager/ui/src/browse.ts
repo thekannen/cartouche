@@ -19,6 +19,8 @@ export interface BrowseEntry {
   /** From the list's daily stats; null when they don't name the mod. */
   stars: number | null;
   downloads: number | null;
+  /** "Windows only" when the mod doesn't run on this computer, else null. */
+  elsewhere: string | null;
 }
 
 interface BrowseView {
@@ -240,6 +242,10 @@ export function bindBrowse(hooks: BrowseHooks, showTerms: () => void): { load():
       const actions = el("div", { className: "browse-actions" });
       if (entry.installed || installed.has(entry.id)) {
         actions.append(el("span", { className: "tag", textContent: "Installed" }));
+      } else if (entry.elsewhere) {
+        const tag = el("span", { className: "tag", textContent: entry.elsewhere });
+        tag.title = "This mod doesn't run on this computer, so it can't be installed here.";
+        actions.append(tag);
       } else {
         actions.append(button("Install", () => hooks.install(entry)));
       }

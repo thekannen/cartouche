@@ -4,12 +4,23 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
-    #[error("USERPROFILE is not set, and CARTOUCHE_STATE_DIR is not an absolute path")]
+    #[error(
+        "{} is not set, and CARTOUCHE_STATE_DIR is not an absolute path",
+        HOME_VAR
+    )]
     NoProfile,
 }
 
+/// The environment variable naming the user's home folder: `USERPROFILE`
+/// on Windows, `HOME` on macOS and Linux (as `loader.gd` reads them).
+#[cfg(windows)]
+pub const HOME_VAR: &str = "USERPROFILE";
+#[cfg(not(windows))]
+pub const HOME_VAR: &str = "HOME";
+
 /// The state folder: `CARTOUCHE_STATE_DIR` (absolute only), else
-/// `%USERPROFILE%\.cartouche`. Same rule as `loader.gd`
+/// `.cartouche` in the home folder (`%USERPROFILE%\.cartouche` on Windows,
+/// `~/.cartouche` on macOS and Linux). Same rule as `loader.gd`
 /// (`_state_directory`): a relative override is ignored, not an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateDir {
@@ -19,11 +30,12 @@ pub struct StateDir {
 impl StateDir {
     pub fn resolve() -> Result<StateDir, StateError> {
         let over = std::env::var("CARTOUCHE_STATE_DIR").ok();
-        let profile = std::env::var("USERPROFILE").ok();
+        let profile = std::env::var(HOME_VAR).ok();
         StateDir::resolve_from(over.as_deref(), profile.as_deref())
     }
 
     /// `resolve` with the two environment values passed in (testable).
+    /// `profile` is the home folder, from [`HOME_VAR`].
     pub fn resolve_from(over: Option<&str>, profile: Option<&str>) -> Result<StateDir, StateError> {
         if let Some(over) = over {
             if Path::new(over).is_absolute() {
@@ -58,6 +70,12 @@ impl StateDir {
     /// `data\<id>\`: each mod's own writable folder (not hashed).
     pub fn data(&self) -> PathBuf {
         self.root.join("data")
+    }
+    /// `macos-launch\`: for a macOS app, our `override.cfg` and a link to
+    /// Wonderdraft's pack, which Wonderdraft is started on with
+    /// `--main-pack` (nothing goes inside the app).
+    pub fn mac_launch(&self) -> PathBuf {
+        self.root.join("macos-launch")
     }
     /// The loader copy `override.cfg` names.
     pub fn loader_script(&self) -> PathBuf {
@@ -117,30 +135,34 @@ mod tests {
         );
     }
 
-    // Windows paths: `Path` only splits on `\` there.
+    /// An absolute temp path and a home folder, in this platform's form.
     #[cfg(windows)]
+    const ABS_STATE: &str = "C:\\temp\\state";
+    #[cfg(not(windows))]
+    const ABS_STATE: &str = "/tmp/state";
+    #[cfg(windows)]
+    const HOME: &str = "C:\\Users\\me";
+    #[cfg(not(windows))]
+    const HOME: &str = "/Users/me";
+
     #[test]
     fn override_wins_when_absolute() {
-        let s = StateDir::resolve_from(Some("C:\\temp\\state"), Some("C:\\Users\\me")).unwrap();
-        assert_eq!(s.root(), Path::new("C:\\temp\\state"));
+        let s = StateDir::resolve_from(Some(ABS_STATE), Some(HOME)).unwrap();
+        assert_eq!(s.root(), Path::new(ABS_STATE));
     }
 
-    // Windows paths: `Path` only splits on `\` there.
-    #[cfg(windows)]
     #[test]
     fn relative_override_is_ignored() {
-        let s = StateDir::resolve_from(Some("state"), Some("C:\\Users\\me")).unwrap();
-        assert_eq!(s.root(), Path::new("C:\\Users\\me\\.cartouche"));
-        let s = StateDir::resolve_from(Some(""), Some("C:\\Users\\me")).unwrap();
-        assert_eq!(s.root(), Path::new("C:\\Users\\me\\.cartouche"));
+        let s = StateDir::resolve_from(Some("state"), Some(HOME)).unwrap();
+        assert_eq!(s.root(), Path::new(HOME).join(".cartouche"));
+        let s = StateDir::resolve_from(Some(""), Some(HOME)).unwrap();
+        assert_eq!(s.root(), Path::new(HOME).join(".cartouche"));
     }
 
-    // Windows paths: `Path` only splits on `\` there.
-    #[cfg(windows)]
     #[test]
     fn no_override_uses_profile() {
-        let s = StateDir::resolve_from(None, Some("C:\\Users\\me")).unwrap();
-        assert_eq!(s.root(), Path::new("C:\\Users\\me\\.cartouche"));
+        let s = StateDir::resolve_from(None, Some(HOME)).unwrap();
+        assert_eq!(s.root(), Path::new(HOME).join(".cartouche"));
     }
 
     #[test]

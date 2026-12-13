@@ -115,6 +115,18 @@ h3 {
   font: 400 12px/18px var(--font-sans);
 }
 
+.titlebar .start {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.start-hint {
+  color: var(--muted);
+  font: 400 12px/18px var(--font-sans);
+}
+
 .mark {
   flex: none;
 }

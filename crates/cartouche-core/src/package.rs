@@ -348,6 +348,9 @@ mod tests {
             "C:/escape",
             "dir/AUX.txt",
             "nested/Wonderdraft.pck",
+            "Wonderdraft.exe",
+            "nested/Wonderdraft.x86_64",
+            "WONDERDRAFT.X86_64",
         ] {
             let result = stage(
                 &state,

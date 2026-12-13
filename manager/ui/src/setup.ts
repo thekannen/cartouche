@@ -20,3 +20,13 @@ export function setupStep(o: SetupInput): SetupStep {
 export function showSetup(o: SetupInput, skipped: boolean): boolean {
   return !skipped && setupStep(o) !== "done";
 }
+
+export type Platform = "windows" | "mac" | "linux";
+
+/** The platform from the web view's user agent. Anything not Windows or
+ * macOS is Linux, the only other one Cartouche runs on. */
+export function platformOf(userAgent: string): Platform {
+  if (/Mac/.test(userAgent)) return "mac";
+  if (/Windows/.test(userAgent)) return "windows";
+  return "linux";
+}

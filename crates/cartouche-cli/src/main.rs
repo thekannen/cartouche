@@ -1,5 +1,5 @@
 //! `cartouche`: the command line of Cartouche, an unofficial mod manager for Wonderdraft
-//! (spec §7). Private; Windows only.
+//! (spec §7). Windows, macOS and Linux.
 //!
 //! Exit codes: 0 ok, 1 refused (the reason on stderr; `check-listing` prints
 //! one line per problem on stdout), 2 usage. Every command
@@ -19,7 +19,7 @@ use cartouche_core::net;
 use cartouche_core::plan::{self, ModRow, Plan, RowStatus};
 use cartouche_core::settings::Settings;
 use cartouche_core::state::StateDir;
-use cartouche_core::{hash, last_run, manifest, remove, running};
+use cartouche_core::{hash, last_run, launch, manifest, remove, running};
 use clap::{Parser, Subcommand};
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ use std::process::ExitCode;
 )]
 struct Cli {
     /// The state folder (absolute). Default: CARTOUCHE_STATE_DIR, else
-    /// %USERPROFILE%\.cartouche.
+    /// %USERPROFILE%\.cartouche on Windows and ~/.cartouche on macOS and Linux.
     #[arg(long, global = true, value_name = "PATH")]
     state_dir: Option<PathBuf>,
     /// The Wonderdraft executable the install fingerprint is taken from.
@@ -62,6 +62,9 @@ enum Command {
         #[arg(long, hide = true)]
         copy_kept: bool,
     },
+    /// Start Wonderdraft with Cartouche (on macOS, the way that loads it;
+    /// opening the app from the Dock or Finder starts it plain).
+    Launch,
     /// Show what is installed in DIR, the version, the mods and the last run.
     Status { dir: PathBuf },
     /// Name the current install's Wonderdraft version by hand (from its Help
@@ -114,6 +117,10 @@ enum Command {
         /// The id the list entry gives; the release's must match.
         #[arg(long)]
         id: Option<String>,
+        /// The list entry's platforms, comma separated (windows,macos,linux);
+        /// leave out when the entry has none. The release's must match.
+        #[arg(long, value_delimiter = ',')]
+        platforms: Option<Vec<String>>,
     },
 }
 
@@ -151,7 +158,11 @@ fn run(cli: Cli) -> Done {
     // check runs on a Linux runner with no USERPROFILE.
     match &cli.command {
         Command::Validate { dir } => return validate(dir),
-        Command::CheckListing { repo, id } => return check_listing(repo, id.as_deref()),
+        Command::CheckListing {
+            repo,
+            id,
+            platforms,
+        } => return check_listing(repo, id.as_deref(), platforms.as_deref()),
         Command::ApplyUpdate {
             install,
             zip,
@@ -176,6 +187,7 @@ fn run(cli: Cli) -> Done {
             println!("{said}");
             Ok(())
         }
+        Command::Launch => launch(&state, exe),
         Command::Status { dir } => {
             status(&dir, &state, exe);
             Ok(())
@@ -372,9 +384,31 @@ fn known_exe(exe: Option<&Path>, settings: &Settings) -> Option<PathBuf> {
         .as_deref()
         .map(install::describe_target)
     {
-        Some(Ok(Target::Wonderdraft { exe })) => Some(exe),
+        Some(Ok(target)) => target.exe().map(Path::to_path_buf),
         _ => None,
     }
+}
+
+/// Starts Wonderdraft (not waiting for it) from the known executable.
+fn launch(state: &StateDir, exe: Option<&Path>) -> Done {
+    let settings = Settings::load(state).map_err(refused)?;
+    let exe = known_exe(exe, &settings).ok_or_else(|| {
+        refused("No Wonderdraft executable is known; install first or pass --exe.")
+    })?;
+    if running::wonderdraft_running() {
+        return Err(refused("Wonderdraft is already running."));
+    }
+    let mut command = launch::command(&exe, state);
+    let with = if launch::main_pack(&exe, state).is_some() || !launch::in_mac_app(&exe) {
+        "with Cartouche"
+    } else {
+        "plain (Cartouche is not installed for this app)"
+    };
+    command
+        .spawn()
+        .map_err(|e| refused(format!("Could not start {}: {e}", exe.display())))?;
+    println!("Started Wonderdraft {with}.");
+    Ok(())
 }
 
 fn fingerprint_of(exe: &Path) -> Result<Fingerprint, Fail> {
@@ -484,6 +518,10 @@ fn describe(target: &Target) -> (&'static str, String) {
     match target {
         Target::Wonderdraft { exe } => ("Wonderdraft", format!("exe: {}", exe.display())),
         Target::GodotProject { dir } => ("Godot project", format!("path: {}", dir.display())),
+        Target::MacApp { app, exe, .. } => (
+            "Wonderdraft (macOS app)",
+            format!("app: {}\n  exe: {}", app.display(), exe.display()),
+        ),
     }
 }
 
@@ -505,8 +543,11 @@ fn install_full(dir: &Path, state: &StateDir, exe: Option<&Path>) -> Done {
     settings.install_dir = Some(absolute(dir));
     match (exe, &prepared.target) {
         (Some(exe), _) => settings.exe_path = Some(absolute(exe)),
-        (None, Target::Wonderdraft { exe }) => settings.exe_path = Some(exe.clone()),
-        (None, Target::GodotProject { .. }) => {}
+        (None, target) => {
+            if let Some(exe) = target.exe() {
+                settings.exe_path = Some(exe.to_path_buf());
+            }
+        }
     }
     if let Some(exe) = &settings.exe_path {
         fingerprint_of(exe)?;
@@ -658,11 +699,11 @@ fn with_stop(text: &str) -> String {
     }
 }
 
-fn check_listing(repo: &str, id: Option<&str>) -> Done {
+fn check_listing(repo: &str, id: Option<&str>, platforms: Option<&[String]>) -> Done {
     if !core_listing::valid_repo(repo) {
         return Err(Fail::Usage(format!("{repo:?} is not a GitHub owner/name")));
     }
-    match listing::check_listing(repo, id) {
+    match listing::check_listing(repo, id, platforms) {
         Ok(passed) => {
             println!(
                 "{repo}: listing checks passed for {} {}.",
@@ -744,7 +785,11 @@ fn status(dir: &Path, state: &StateDir, exe: Option<&Path>) {
         }
     }
 
-    match install::read_override(dir) {
+    let folder = install::override_dir(dir, state);
+    if folder != dir {
+        println!("override.cfg folder: {}", folder.display());
+    }
+    match install::read_override(&folder) {
         Ok(OverrideState::Absent) => println!("override.cfg: absent"),
         Ok(OverrideState::Ours) => println!("override.cfg: ours"),
         Ok(OverrideState::Foreign { head }) => {
@@ -766,7 +811,7 @@ fn status(dir: &Path, state: &StateDir, exe: Option<&Path>) {
     };
     let last = last_run::read(state);
     let exe = known_exe(exe, &settings).or_else(|| match &target {
-        Ok(Target::Wonderdraft { exe }) => Some(exe.clone()),
+        Ok(target) => target.exe().map(Path::to_path_buf),
         _ => None,
     });
     let fp = match &exe {

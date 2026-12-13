@@ -211,7 +211,7 @@ The short file that tells Cartouche what your mod is called, which script starts
 ```
 
 `id`, `name`, `version`, `entry` and `supported_wonderdraft` are required.
-`app`, `icon`, `repo` and `docs` are optional.
+`app`, `icon`, `repo`, `docs` and `platforms` are optional.
 
 ## The fields
 
@@ -248,6 +248,13 @@ still runs.
 to it.
 
 **docs**: an `https://` page about your mod. The manager shows a link to it.
+
+**platforms**: the systems your mod runs on, such as `["windows"]`. Leave
+it out if your mod runs everywhere: plain GDScript runs on Windows, macOS
+and Linux alike. Add it only if your mod needs something one system has,
+such as a companion program (Windows only for now). Cartouche won't install
+your mod on a system it doesn't list, and Browse shows "Windows only"
+instead of **Install** there.
 
 > **Note:** Every file and folder name in your mod must be plain ASCII. A
 > name such as `café.png` refuses the whole mod.
@@ -507,8 +514,9 @@ my-mod-1.0.0.zip
 ```
 
 Version-control folders such as `.git` are ignored, so zipping a checkout
-is fine. Cartouche refuses a ZIP that holds a file named `Wonderdraft.exe`
-or `Wonderdraft.pck`, or a `mod.json` deeper than one folder down.
+is fine. Cartouche refuses a ZIP that holds a file named `Wonderdraft.exe`,
+`Wonderdraft.x86_64` or `Wonderdraft.pck`, or a `mod.json` deeper than one
+folder down.
 
 That ZIP is already shareable. A user chooses **Install Mod…** in Cartouche
 and picks the file, reviews what it holds, and installs it. New mods start
@@ -542,6 +550,9 @@ Windows:
 ```
 certutil -hashfile my-mod-1.0.0.zip SHA256
 ```
+
+On macOS, `shasum -a 256 my-mod-1.0.0.zip`; on Linux,
+`sha256sum my-mod-1.0.0.zip`.
 
 Users paste the release `mod.json`'s address into **Install Mod…**.
 Cartouche downloads the ZIP and checks it against `sha256` before unpacking
@@ -620,7 +631,8 @@ Wonderdraft's author and its users. Every mod follows them, listed or not.
 
 - **Ship Wonderdraft's files.** No part of Wonderdraft goes in a mod: not
   its program or pack, not its scripts, not its art. Cartouche refuses
-  packages holding `Wonderdraft.exe` or `Wonderdraft.pck`.
+  packages holding `Wonderdraft.exe`, `Wonderdraft.x86_64` or
+  `Wonderdraft.pck`.
 - **Extract Wonderdraft's art.** Nothing that reads Wonderdraft's own
   textures, symbols or other built-in art out of its pack, or saves them
   anywhere.
@@ -1517,7 +1529,8 @@ Each outcome is one of: **started**, **forced**, **skipped:** *reason*, or
 ## Logs
 
 The loader writes to `loader.log` in the state folder
-(`%USERPROFILE%\.cartouche` on Windows): one line per mod outcome, plus one
+(`%USERPROFILE%\.cartouche` on Windows, `~/.cartouche` on macOS and
+Linux): one line per mod outcome, plus one
 per refused panel call. Your own `print()` output goes to Wonderdraft's
 standard output, which a **Run in Wonderdraft** development run captures.
 
@@ -1794,6 +1807,7 @@ below. Fields Cartouche does not know are ignored.
 | `icon` | String | no | A PNG inside the mod's folder, with the same path rules as `entry` but ending in `.png`. Shown in the manager and in Wonderdraft. A square 64×64 image works best. |
 | `repo` | String | no | A GitHub repository as `owner/name`. The manager links to it. |
 | `docs` | String | no | An `https://` page with your mod's documentation, with no user name or password and no spaces around it. |
+| `platforms` | Array of String | no | The systems your mod runs on: any of `"windows"`, `"macos"` and `"linux"`, each once. Leave it out when your mod runs everywhere, as plain GDScript does. Cartouche won't install a mod on a system it doesn't list, and Browse says which systems it's for. |
 
 A release `mod.json`, the copy you attach to a release next to the ZIP, has
 two more fields. See [Sharing your mod](../../getting-started/sharing.md).
@@ -1838,6 +1852,9 @@ check-listing` reports what is wrong.
 | `docs must be an https:// address without credentials` | `docs` is not a plain `https://` address. |
 | `this mod is for "x": Cartouche runs Wonderdraft mods` | `app` names something other than `wonderdraft`. |
 | `bad icon: "x": <why>` | The icon path breaks a rule, as for `entry`; `not a .png file` if it doesn't end in `.png`. |
+| `platforms must name at least one of windows, macos, linux` | `platforms` is `[]`. Leave the field out instead to mean every system. |
+| `platforms: "x" is not one of windows, macos, linux` | A name in `platforms` is misspelled or in capitals. |
+| `platforms: "x" is listed twice` | A system appears twice in `platforms`. |
 | `non-ASCII path in mod folder: x` | A file or folder name in the mod has a character outside ASCII. Rename it. |
 | `The release manifest needs "sha256": the ZIP's SHA-256 as 64 hex digits.` | A release manifest without a usable `sha256`. |
 
@@ -1860,8 +1877,8 @@ on the mod's details in the manager, in `cartouche validate`
 - Version-control folders (`.git`, `.hg`, `.svn` and the like) are skipped,
   both in `cartouche validate` and when Cartouche installs a ZIP.
 - In a ZIP, `mod.json` must be at the root or inside one top folder.
-- Cartouche refuses a package that contains a file named `Wonderdraft.exe`
-  or `Wonderdraft.pck`.
+- Cartouche refuses a package that contains a file named `Wonderdraft.exe`,
+  `Wonderdraft.x86_64` or `Wonderdraft.pck`.
 
 ## When a mod runs
 
@@ -8841,10 +8858,12 @@ mark claims as verified (and how) or untested.
 
 ## What you need
 
-Windows, with:
+Windows, macOS or Linux, with:
 
 - [Rust](https://www.rust-lang.org/tools/install) (stable, with `cargo`).
 - [Node.js](https://nodejs.org/) and npm, for the manager's window.
+- On Linux, WebKitGTK 4.1 for the window (`libwebkit2gtk-4.1-dev` on
+  Ubuntu; the release workflow's `linux-deb` job lists every package).
 - Python 3.12 (what the release workflow uses), for the tools and the gate.
 - Optionally, a stock **Godot 3.0.6** executable, kept outside the
   repository, for the loader's fixture tests.
@@ -8865,7 +8884,13 @@ as its helper. Both end up in `target\release\`. Run the Tauri command from
 `manager\src-tauri`, since Tauri looks for its config below the current
 folder. Use `tauri dev` the same way while you work on the window.
 
-> **Note:** The manager runs the `cartouche.exe` beside it with
+The commands are shown for Windows. On macOS and Linux use `/` in paths;
+the programs have no `.exe`. On macOS the Tauri command also makes
+`Cartouche.app`, signed for your own Mac only;
+`python3 tools/package_macos.py` makes the universal, signed release zip.
+On Linux it also makes the `.deb`.
+
+> **Note:** On Windows, the manager runs the `cartouche.exe` beside it with
 > administrator rights to write `override.cfg`. Keep your build folder
 > private, so nothing else can replace that file.
 
@@ -8958,5 +8983,6 @@ or an absolute local folder:
 | `CARTOUCHE_LIST_URL` | Where the manager reads the community list (`mods.json`, `blocked.json`). |
 
 `CARTOUCHE_STATE_DIR` moves the whole state folder (by default
-`%USERPROFILE%\.cartouche`), for example to try the manager with a
+`%USERPROFILE%\.cartouche` on Windows, `~/.cartouche` on macOS and Linux),
+for example to try the manager with a
 throwaway setup.

@@ -14,15 +14,17 @@ extends Node
 # _cartouche_init or _ready ends only that mod function. That _finish still
 # runs after a call the engine aborts is untested (no abort seen in 3.0.6).
 
-const LOADER_VERSION = "1.1.0"
+const LOADER_VERSION = "1.2.0"
 const PLAN_FORMAT = 1
 const STATE_DIR_ENV = "CARTOUCHE_STATE_DIR"
 const DEV_STATE_ENV = "CARTOUCHE_DEV_STATE_DIR"
-const WINDOWS_STATE_DIRECTORY = ".cartouche"
+const STATE_DIRECTORY = ".cartouche"
 const LOG_FILE = "loader.log"
 const PLAN_FILE = "plan.json"
 const LAST_RUN_FILE = "last_run.json"
 const MANAGER_PATH_FILE = "manager-path.txt"
+# Runs a program with a choice of architecture on macOS (see _start).
+const MAC_ARCH = "/usr/bin/arch"
 const MENU_PATH = "/root/Editor/VBoxContainer/Menu_Bar/HBoxContainer/MenuButton"
 const MODS_BUTTON = "Cartouche_Mods_Button"
 const DOCK_NAME = "Cartouche_Dock"
@@ -494,12 +496,12 @@ func _on_manager_menu(index, popup):
 func _open_manager():
 	var path = _manager_path()
 	if path == "":
-		_show_manager_message("Open Cartouche from Windows once to register or update its location.")
+		_show_manager_message("Open Cartouche " + _from_system() + " once to register or update its location.")
 		return
-	if OS.execute(path, [], false) > 0:
+	if _start(path, []) > 0:
 		_info("started Cartouche manager")
 	else:
-		_show_manager_message("Cartouche could not start. Open it from Windows to check that it runs.")
+		_show_manager_message("Cartouche could not start. Open it " + _from_system() + " to check that it runs.")
 
 
 func _manager_path():
@@ -508,9 +510,37 @@ func _manager_path():
 		return ""
 	var path = file.get_as_text().strip_edges().replace("\\", "/")
 	file.close()
-	if not path.is_abs_path() or path.get_file().to_lower() != "cartouche-manager.exe" or not file.file_exists(path):
+	if not path.is_abs_path() or path.get_file().to_lower() != "cartouche-manager" + _exe_suffix() or not file.file_exists(path):
 		return ""
 	return path
+
+
+# Starts one of Cartouche's programs without waiting; returns its process id
+# (0 or less on failure). Wonderdraft for macOS is Intel-only, and a program
+# it starts runs as Intel too, under Rosetta, even when it also has native
+# code: macOS warns that such an app will not open in a later release.
+# /usr/bin/arch picks the Apple Silicon code first and falls back to Intel,
+# so this works on both kinds of Mac (verified live on macOS, 2026-12-12).
+func _start(path, args):
+	if OS.get_name() == "OSX" and File.new().file_exists(MAC_ARCH):
+		return OS.execute(MAC_ARCH, ["-arm64", "-x86_64", path] + args, false)
+	return OS.execute(path, args, false)
+
+
+# ".exe" on Windows; macOS and Linux programs have no extension.
+func _exe_suffix():
+	if OS.get_name() == "Windows":
+		return ".exe"
+	return ""
+
+
+# Where the owner opens programs, for messages.
+func _from_system():
+	if OS.get_name() == "Windows":
+		return "from Windows"
+	if OS.get_name() == "OSX":
+		return "from Applications"
+	return "from your applications"
 
 
 func _can_restart():
@@ -549,15 +579,15 @@ func _request_restart():
 		return
 	var manager_path = _manager_path()
 	if manager_path == "":
-		_show_manager_message("Open Cartouche from Windows once to register its location.")
+		_show_manager_message("Open Cartouche " + _from_system() + " once to register its location.")
 		return
-	var helper = manager_path.get_base_dir() + "/cartouche.exe"
+	var helper = manager_path.get_base_dir() + "/cartouche" + _exe_suffix()
 	if not File.new().file_exists(helper):
-		_show_manager_message("Cartouche's restart helper is missing. Keep cartouche.exe beside the manager.")
+		_show_manager_message("Cartouche's restart helper is missing. Keep cartouche" + _exe_suffix() + " beside the manager.")
 		return
 	var pid = str(OS.get_process_id())
 	var nonce = str(OS.get_ticks_msec())
-	if OS.execute(helper, ["restart-after-exit", pid, nonce], false) <= 0:
+	if _start(helper, ["restart-after-exit", pid, nonce]) <= 0:
 		_show_manager_message("Cartouche could not start the restart helper.")
 		return
 	_restart_ticket = _state + "/restart-" + pid + "-" + nonce + ".ready"
@@ -960,10 +990,24 @@ func _file_sha256_pure(path):
 # is opened read-only only for get_len() (Godot 3.0 has no size-by-path call);
 # no bytes are read. Agrees with Python's os.stat (size,
 # int(st_mtime)) for the stock 3.0.6 exe and a missing pck (verified, fixture
-# case `fingerprint-match`, 2026-11-30). Untested on Wonderdraft's own files.
+# case `fingerprint-match`, 2026-11-30), and equals the CLI's for the macOS
+# app's exe and Resources pack (verified live on macOS, 2026-12-11).
 func _compute_fingerprint():
 	var exe = OS.get_executable_path().replace("\\", "/")
-	return {"exe": _stamp(exe), "pck": _stamp(exe.get_basename() + ".pck")}
+	return {"exe": _stamp(exe), "pck": _stamp(_pack_path(exe))}
+
+
+# The .pck beside the executable; failing that, for an executable in a macOS
+# app's Contents/MacOS, Contents/Resources/<name>.pck. Godot looks in the
+# same two places. Same rule as fingerprint::pck_path.
+func _pack_path(exe):
+	var beside = exe.get_basename() + ".pck"
+	if File.new().file_exists(beside):
+		return beside
+	var folder = exe.get_base_dir()
+	if folder.get_file() == "MacOS" and folder.get_base_dir().get_file() == "Contents":
+		return folder.get_base_dir() + "/Resources/" + exe.get_file().get_basename() + ".pck"
+	return beside
 
 
 func _stamp(path):
@@ -1017,13 +1061,15 @@ func _engine_string():
 
 # --- copied from Worldmap MCP (our MIT code; NOTICE.md) ----------------------
 
-# From the bridge's _state_directory, Windows branch only; our own variable
-# and folder names.
+# From the bridge's _state_directory; our own variable and folder names, and
+# HOME on macOS and Linux. Same rule as StateDir::resolve.
 func _state_directory():
 	var override = OS.get_environment(STATE_DIR_ENV).replace("\\", "/")
 	if override.is_abs_path():
 		return override
-	return OS.get_environment("USERPROFILE").replace("\\", "/") + "/" + WINDOWS_STATE_DIRECTORY
+	if OS.get_name() == "Windows":
+		return OS.get_environment("USERPROFILE").replace("\\", "/") + "/" + STATE_DIRECTORY
+	return OS.get_environment("HOME") + "/" + STATE_DIRECTORY
 
 
 # Dictionary.get(key, default) arrived in Godot 3.1; 3.0 needs has().

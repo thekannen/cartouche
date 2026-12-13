@@ -31,8 +31,8 @@ notes.
 
 ## What is stored on your computer
 
-Everything is in `%USERPROFILE%\.cartouche`, and nothing of it leaves your
-computer:
+Everything is in `%USERPROFILE%\.cartouche` on Windows, or `~/.cartouche`
+on macOS and Linux, and nothing of it leaves your computer:
 
 - `settings.json`: your Wonderdraft folder, its version, which mods are on,
   where each mod came from.
@@ -49,11 +49,14 @@ computer:
   saved data (including panel settings in `cartouche-panel.json`).
 - `development.json`: Developer page settings, if you use them.
 
-A companion program you agreed to install is unpacked into
+A companion program you agreed to install (Windows only; companions are
+not offered on macOS or Linux) is unpacked into
 `%LOCALAPPDATA%\Cartouche\companions\<mod id>`. Removing the mod removes
 it (if it can't be deleted, Cartouche says so). Cartouche never starts it, so what it sends is up to the program and its
 author's own privacy notes.
 
 Beside Wonderdraft, Cartouche writes only `override.cfg`. Uninstall removes
 it; deleting `%USERPROFILE%\.cartouche` and `%LOCALAPPDATA%\Cartouche`
-removes the rest.
+(on macOS and Linux, `~/.cartouche`) removes the rest. On macOS, Cartouche
+writes nothing beside Wonderdraft: its `override.cfg` stays in
+`~/.cartouche`.

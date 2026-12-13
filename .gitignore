@@ -4,3 +4,4 @@ manager/ui/dist/
 __pycache__/
 manager/src-tauri/binaries/
 manager/src-tauri/gen/
+dist/
