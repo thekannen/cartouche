@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed on macOS and Linux:** Cartouche took any program whose name
+  starts with "wonderdraft", such as `wonderdraft-tools`, for a running
+  Wonderdraft, and refused to install or change mods. It now looks for
+  Wonderdraft's own process name only.
+
 ## 1.2.1 - 2026-12-13
 
 Update now on macOS and Linux, and companion programs for every system.

@@ -1,16 +1,24 @@
 //! Is Wonderdraft running? (spec §7). Adapted from Worldmap MCP's
 //! `installer.wonderdraft_running` (our MIT code; NOTICE.md).
 
+/// Wonderdraft's process name on macOS (`Wonderdraft`) and Linux
+/// (`Wonderdraft.x86_64`, which the kernel cuts to 15 characters), anchored
+/// at both ends. `^wonderdraft` alone also matched other programs whose
+/// names start with it, such as a helper named `wonderdraft-tools`, so
+/// Cartouche refused to change mods with no Wonderdraft running (fixed
+/// 2026-12-14).
+#[cfg(unix)]
+pub const WONDERDRAFT_PROCESS: &str = r"^wonderdraft(\.x86)?$";
+
 /// True when Wonderdraft is running.
 ///
 /// Windows: asks `tasklist /FI "IMAGENAME eq Wonderdraft.exe" /NH`, as
-/// Worldmap MCP does. macOS and Linux: `pgrep -i '^wonderdraft'`, a process
-/// name starting with Wonderdraft (`Wonderdraft` on macOS, the
-/// `Wonderdraft.x86_64` name cut to 15 characters on Linux); on macOS with
-/// `-a` too (see [`pgrep_args`]). If the tool
-/// cannot be started the answer is false, as in Worldmap MCP. macOS
-/// verified live (2026-12-11; from a child of Wonderdraft 2026-12-13, with
-/// `-a`); Linux untested.
+/// Worldmap MCP does. macOS and Linux: `pgrep -i` for Wonderdraft's own
+/// process name, [`WONDERDRAFT_PROCESS`]; on macOS with `-a` too (see
+/// [`pgrep_args`]). If the tool cannot be started the answer is false, as in
+/// Worldmap MCP. macOS verified live (2026-12-11; from a child of
+/// Wonderdraft 2026-12-13, with `-a`); Linux tested on Ubuntu 24.04 under
+/// WSL2 (2026-12-14).
 pub fn wonderdraft_running() -> bool {
     #[cfg(windows)]
     {
@@ -29,7 +37,7 @@ pub fn wonderdraft_running() -> bool {
     #[cfg(unix)]
     {
         std::process::Command::new("pgrep")
-            .args(pgrep_args("^wonderdraft"))
+            .args(pgrep_args(WONDERDRAFT_PROCESS))
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -85,6 +93,51 @@ mod tests {
             .success();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(found, "pgrep {args} did not see its parent");
+    }
+
+    /// Whether `pgrep` (with Cartouche's own pattern) lists a process named
+    /// `name`: a copy of `sleep` run under that name. Only that process's
+    /// PID counts, so a real Wonderdraft running does not change the answer.
+    #[cfg(unix)]
+    fn pgrep_lists_a_process_named(name: &str) -> bool {
+        let dir =
+            std::env::temp_dir().join(format!("cartouche-name-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join(name);
+        std::fs::copy("/bin/sleep", &program).unwrap();
+        let mut child = std::process::Command::new(&program)
+            .arg("30")
+            .spawn()
+            .unwrap();
+        // Until it has started, the child still has the test's name.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let out = std::process::Command::new("pgrep")
+            .args(pgrep_args(WONDERDRAFT_PROCESS))
+            .output()
+            .unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .any(|pid| pid == child.id().to_string())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pgrep_pattern_matches_wonderdraft_only() {
+        let own = if cfg!(target_os = "macos") {
+            "Wonderdraft"
+        } else {
+            "Wonderdraft.x86_64"
+        };
+        assert!(pgrep_lists_a_process_named(own), "{own} not seen");
+        for other in ["wonderdraft-tools", "Wonderdrafter"] {
+            assert!(
+                !pgrep_lists_a_process_named(other),
+                "{other} taken for Wonderdraft"
+            );
+        }
     }
 
     #[test]
