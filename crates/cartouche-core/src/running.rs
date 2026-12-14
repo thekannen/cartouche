@@ -96,15 +96,19 @@ mod tests {
     }
 
     /// Whether `pgrep` (with Cartouche's own pattern) lists a process named
-    /// `name`: a copy of `sleep` run under that name. Only that process's
+    /// `name`: `sleep` run under that name, through a link. Only that process's
     /// PID counts, so a real Wonderdraft running does not change the answer.
     #[cfg(unix)]
     fn pgrep_lists_a_process_named(name: &str) -> bool {
         let dir =
             std::env::temp_dir().join(format!("cartouche-name-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        // A link, not a copy: the process takes the link's name, and a freshly
+        // written copy can fail to start ("Text file busy") while another test
+        // starts a process.
         let program = dir.join(name);
-        std::fs::copy("/bin/sleep", &program).unwrap();
+        let _ = std::fs::remove_file(&program);
+        std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
         let mut child = std::process::Command::new(&program)
             .arg("30")
             .spawn()
