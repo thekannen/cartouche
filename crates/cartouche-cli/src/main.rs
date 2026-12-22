@@ -598,6 +598,17 @@ fn set_version(state: &StateDir, exe: Option<&Path>, version: &str) -> Done {
     }
     let mut settings = Settings::load(state).map_err(refused)?;
     let fp = need_fingerprint(exe, &settings)?;
+    // The replan below takes the reported version over a name given by hand,
+    // so refuse rather than claim a change that doesn't stick.
+    if let Some(found) = Settings::reported_version(state, &fp) {
+        if found != version.trim() {
+            return Err(refused(format!(
+                "{} reported its version as {found} at its last start, so it can't be named by \
+                 hand. Nothing was changed.",
+                fp.exe.name
+            )));
+        }
+    }
     settings.name_version(&fp, version).map_err(refused)?;
     settings.save(state).map_err(refused)?;
     println!(

@@ -140,6 +140,8 @@ pub struct Row {
     pub icon_problem: Option<String>,
     /// A companion program of this mod is installed (`settings.companions`).
     pub has_companion: bool,
+    /// Switching it on shows the first-use notice first.
+    pub asks_notice: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1114,6 +1116,7 @@ fn row(r: &ModRow, settings: &Settings, last: Option<&LastRun>, mods_dir: &Path)
         icon,
         icon_problem,
         has_companion: settings.companions.contains_key(&r.id),
+        asks_notice: core_listing::needs_notice(settings, &r.id),
     }
 }
 
@@ -1503,7 +1506,7 @@ pub fn set_install_dir(ctx: &Ctx, path: &str) -> Answer {
     commit(ctx, &settings)
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct DeveloperOverview {
     pub preferences: cartouche_core::development::Preferences,
     pub report: String,
@@ -1550,27 +1553,35 @@ pub fn developer_overview(ctx: &Ctx) -> Result<DeveloperOverview, String> {
     })
 }
 
+fn is_project_folder(path: &Path) -> bool {
+    path.is_absolute() && path.is_dir()
+}
+
+fn is_map_file(path: &Path) -> bool {
+    path.is_absolute()
+        && path.is_file()
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("wonderdraft_map"))
+}
+
+/// Saves the Developer page's choices. The page always sends all of them, so
+/// only a path that differs from the saved one is checked: a saved project or
+/// map that has since been deleted must not block changing the others.
+/// `run_developer` checks both again.
 pub fn set_developer_options(
     ctx: &Ctx,
     project: Option<PathBuf>,
     map: Option<PathBuf>,
     include_other_mods: bool,
 ) -> Result<DeveloperOverview, String> {
-    if project
-        .as_ref()
-        .is_some_and(|p| !p.is_absolute() || !p.is_dir())
-    {
+    let mut preferences = cartouche_core::development::Preferences::load(&ctx.state)?;
+    if project != preferences.project && project.as_deref().is_some_and(|p| !is_project_folder(p)) {
         return Err("Choose an existing local project folder.".into());
     }
-    if map.as_ref().is_some_and(|p| {
-        !p.is_absolute()
-            || !p.is_file()
-            || p.extension()
-                .is_none_or(|ext| !ext.eq_ignore_ascii_case("wonderdraft_map"))
-    }) {
+    if map != preferences.map && map.as_deref().is_some_and(|p| !is_map_file(p)) {
         return Err("Choose an existing Wonderdraft map file.".into());
     }
-    let mut preferences = cartouche_core::development::Preferences::load(&ctx.state)?;
     preferences.project = project;
     preferences.map = map;
     preferences.include_other_mods = include_other_mods;
@@ -1582,6 +1593,23 @@ pub fn run_developer(ctx: &Ctx) -> Result<DeveloperOverview, String> {
     let mut preferences = cartouche_core::development::Preferences::load(&ctx.state)?;
     if (ctx.running)() {
         return Err("Close Wonderdraft before starting a development run.".into());
+    }
+    // The saved paths may have been deleted since they were chosen.
+    if let Some(project) = preferences.project.as_deref() {
+        if !is_project_folder(project) {
+            return Err(format!(
+                "The project folder {} no longer exists. Choose a local project again.",
+                project.display()
+            ));
+        }
+    }
+    if let Some(map) = preferences.map.as_deref() {
+        if !is_map_file(map) {
+            return Err(format!(
+                "The test map {} no longer exists. Choose another map or clear it.",
+                map.display()
+            ));
+        }
     }
     let mut settings = load(ctx)?;
     let exe = known_exe(ctx, &settings).ok_or(CHOOSE_FIRST)?;
@@ -1659,12 +1687,16 @@ pub struct InstallAnswer {
     #[serde(flatten)]
     pub overview: Overview,
     pub companion: Option<CompanionResult>,
+    /// What the overview's notice says besides the install itself. Some of it
+    /// is said only once, so the window repeats it after its own question.
+    pub news: Option<String>,
 }
 
 /// A mod just installed: the overview, the companion's outcome if it is
 /// already known, and the companion still to download (`finish_install`).
 pub struct Installed {
     pub overview: Overview,
+    pub news: Option<String>,
     pub companion: Option<CompanionResult>,
     pub job: Option<packages::CompanionJob>,
 }
@@ -1752,6 +1784,7 @@ pub fn install_mod(ctx: &Ctx, staged: Staged, with_companion: bool) -> Result<In
         format!("Installed {}. Turn it on when you're ready.", manifest.name)
     };
     Ok(Installed {
+        news: overview.notice.clone(),
         overview: with_notice(overview, notice),
         companion: result,
         job,
@@ -1791,6 +1824,7 @@ pub fn finish_install(
 ) -> InstallAnswer {
     let Installed {
         mut overview,
+        news,
         mut companion,
         job,
     } = installed;
@@ -1806,6 +1840,7 @@ pub fn finish_install(
     InstallAnswer {
         overview,
         companion,
+        news,
     }
 }
 
@@ -2589,6 +2624,23 @@ mod tests {
     }
 
     #[test]
+    fn an_install_keeps_news_said_only_once() {
+        let w = world();
+        let c = ctx(&w);
+        let s = staged(&w, &c, "hello", "1", None);
+        *c.start_notice.lock().unwrap() = Some("Cartouche was put back.".into());
+        let done = install_mod(&c, s, false).unwrap();
+        let answer = finish_install(&c, done, None);
+        assert_eq!(answer.news.as_deref(), Some("Cartouche was put back."));
+        let notice = answer.overview.notice.unwrap();
+        assert!(notice.starts_with("Installed") && notice.ends_with("Cartouche was put back."));
+
+        let s = staged(&w, &c, "other", "1", None);
+        let done = install_mod(&c, s, false).unwrap();
+        assert_eq!(finish_install(&c, done, None).news, None);
+    }
+
+    #[test]
     fn install_without_companion_records_decline() {
         let w = world();
         let c = ctx(&w);
@@ -3280,7 +3332,15 @@ mod tests {
         add_mod(&w, "community", "1.1.8.2");
         add_mod(&w, "worldmap-mcp", "1.1.8.2");
         add_mod(&w, "example-hello", "1.1.8.2");
-        set_install_dir(&c, &dir_str(&w)).unwrap();
+        let o = set_install_dir(&c, &dir_str(&w)).unwrap();
+        let asks = |o: &Overview| {
+            o.rows
+                .iter()
+                .find(|r| r.id == "community")
+                .unwrap()
+                .asks_notice
+        };
+        assert!(asks(&o));
 
         let o = set_enabled(&c, "community", true).unwrap();
         assert!(o.needs_notice);
@@ -4195,9 +4255,19 @@ mod tests {
         let c = ctx(&w);
         add_mod(&w, "hello", "1.1.8.2");
         set_install_dir(&c, &dir_str(&w)).unwrap();
-        // Neither settings.json nor plan.json can be replaced.
-        fs::create_dir(w.state.join("settings.json.tmp")).unwrap();
-        fs::create_dir(w.state.join("plan.json.tmp")).unwrap();
+        // plan.json can't be replaced; on Windows, nor can settings.json.
+        let _ = fs::remove_file(w.state.join("plan.json"));
+        fs::create_dir(w.state.join("plan.json")).unwrap();
+        #[cfg(windows)]
+        let _held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_SHARE_READ: u32 = 1;
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(w.state.join("settings.json"))
+                .unwrap()
+        };
         let o = detect_version(&w, &c, "1.1.8.2");
         assert_eq!(o.version.as_deref(), Some("1.1.8.2"));
         assert_eq!(o.rows.len(), 1);
@@ -4927,5 +4997,94 @@ mod tests {
         assert_eq!(wait_for_pid(&args(&[])), None);
         assert_eq!(wait_for_pid(&args(&["--wait-for", "x"])), None);
         assert_eq!(wait_for_pid(&args(&["--other", "42"])), None);
+    }
+
+    /// Saved Developer choices whose project and map have been deleted.
+    fn stale_developer(w: &World) -> (Ctx, PathBuf, PathBuf) {
+        let c = ctx(w);
+        let project = w._tmp.path().join("deleted-project");
+        let map = w._tmp.path().join("deleted.wonderdraft_map");
+        cartouche_core::development::Preferences {
+            project: Some(project.clone()),
+            map: Some(map.clone()),
+            ..Default::default()
+        }
+        .save(&c.state)
+        .unwrap();
+        (c, project, map)
+    }
+
+    fn developer_choices(c: &Ctx) -> (Option<PathBuf>, Option<PathBuf>, bool) {
+        let saved = cartouche_core::development::Preferences::load(&c.state).unwrap();
+        (saved.project, saved.map, saved.include_other_mods)
+    }
+
+    #[test]
+    fn deleted_developer_paths_can_each_be_corrected() {
+        let w = world();
+        let (c, old_project, old_map) = stale_developer(&w);
+        let project = w._tmp.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let map = w._tmp.path().join("test.wonderdraft_map");
+        fs::write(&map, b"map").unwrap();
+
+        // Each change starts from both paths missing, as the page sends it.
+        for (new_project, new_map, include) in [
+            (Some(project), Some(old_map.clone()), false),
+            (Some(old_project.clone()), None, false),
+            (Some(old_project.clone()), Some(map), false),
+            (Some(old_project), Some(old_map), true),
+        ] {
+            stale_developer(&w);
+            set_developer_options(&c, new_project.clone(), new_map.clone(), include).unwrap();
+            assert_eq!(developer_choices(&c), (new_project, new_map, include));
+        }
+    }
+
+    #[test]
+    fn newly_chosen_invalid_developer_paths_are_refused() {
+        let w = world();
+        let (c, old_project, old_map) = stale_developer(&w);
+        let before = developer_choices(&c);
+        let not_a_map = w._tmp.path().join("notes.txt");
+        fs::write(&not_a_map, b"text").unwrap();
+
+        for bad in [
+            w._tmp.path().join("missing"),
+            not_a_map.clone(),
+            PathBuf::from("relative"),
+        ] {
+            let error =
+                set_developer_options(&c, Some(bad), Some(old_map.clone()), true).unwrap_err();
+            assert_eq!(error, "Choose an existing local project folder.");
+        }
+        for bad in [
+            w._tmp.path().join("missing.wonderdraft_map"),
+            not_a_map,
+            PathBuf::from("relative.wonderdraft_map"),
+        ] {
+            let error =
+                set_developer_options(&c, Some(old_project.clone()), Some(bad), true).unwrap_err();
+            assert_eq!(error, "Choose an existing Wonderdraft map file.");
+        }
+        assert_eq!(developer_choices(&c), before);
+    }
+
+    #[test]
+    fn a_development_run_names_a_deleted_path_and_creates_nothing() {
+        let w = world();
+        let (c, old_project, old_map) = stale_developer(&w);
+        let error = run_developer(&c).unwrap_err();
+        assert!(
+            error.contains(&old_project.display().to_string()),
+            "{error}"
+        );
+        assert!(error.contains("no longer exists"), "{error}");
+
+        fs::create_dir(&old_project).unwrap();
+        let error = run_developer(&c).unwrap_err();
+        assert!(error.contains(&old_map.display().to_string()), "{error}");
+        assert!(error.contains("no longer exists"), "{error}");
+        assert!(!c.state.root().join("development").exists());
     }
 }

@@ -20,6 +20,15 @@ import {
   type CompanionOffer,
   type CompanionResult,
 } from "./companion";
+import {
+  afterUpdate,
+  askAfterInstall,
+  installedOff,
+  installedTag,
+  leftOff,
+  startNoticeDone,
+  START_WAIT_MS,
+} from "./prompts";
 import { platformOf, setupStep, showSetup } from "./setup";
 import pkg from "../package.json";
 
@@ -60,6 +69,8 @@ interface Row {
   icon_problem: string | null;
   /** A companion program of this mod is installed. */
   has_companion: boolean;
+  /** Switching it on shows the first-use notice first. */
+  asks_notice: boolean;
 }
 
 /** The mod's icon, or its first letter on a plain tile. */
@@ -133,8 +144,11 @@ function button(label: string, onClick: () => void, cls = ""): HTMLButtonElement
 }
 
 let busy = false;
+/** When "Starting Wonderdraft…" was said, while it is still showing. */
+let startSaid: number | null = null;
 
 function say(text: string | null, kind: "error" | "notice" = "notice"): void {
+  startSaid = null;
   const box = $("message");
   box.hidden = !text;
   box.textContent = text ?? "";
@@ -157,6 +171,7 @@ async function run(command: string, args: Record<string, unknown> = {}): Promise
     const setUp = justSetUp;
     justSetUp = false;
     say(o.notice ?? (setUp ? SET_UP : changed ? "Changes apply the next time you start Wonderdraft." : null), "notice");
+    if (command === "start_wonderdraft") startSaid = Date.now();
     return o;
   } catch (e) {
     say(String(e), "error");
@@ -185,8 +200,11 @@ const showTerms = bindTerms();
 const noticeDialog = $<HTMLDialogElement>("notice-dialog");
 $("notice-terms").addEventListener("click", () => void showTerms());
 
-/** The first-use notice (spec §10). Resolves true on "Turn it on". */
-function askNotice(): Promise<boolean> {
+/** The first-use notice (spec §10), after `lead` when there is something to
+ * say first. Resolves true on "Turn it on". */
+function askNotice(lead = ""): Promise<boolean> {
+  $("notice-lead").textContent = lead;
+  $("notice-lead").hidden = !lead;
   return new Promise((resolve) => {
     let answer = false;
     $("notice-yes").onclick = () => {
@@ -201,13 +219,58 @@ function askNotice(): Promise<boolean> {
 
 /** Switches a mod on (or forces it). When the backend asks for the notice
  * first, nothing has changed yet: show it, and on "Turn it on" accept it and
- * ask again. */
-async function turnOn(command: "set_enabled" | "force", args: Record<string, unknown>): Promise<void> {
+ * ask again. Resolves false only when the owner declined the notice. */
+async function turnOn(command: "set_enabled" | "force", args: Record<string, unknown>, lead = ""): Promise<boolean> {
   const o = await run(command, args);
-  if (!o?.needs_notice) return;
-  if (!(await askNotice())) return;
-  if (!(await run("accept_notice"))) return;
-  await run(command, args);
+  if (!o?.needs_notice) return true;
+  if (!(await askNotice(lead))) return false;
+  if (await run("accept_notice")) await run(command, args);
+  return true;
+}
+
+const turnOnDialog = $<HTMLDialogElement>("turn-on-dialog");
+
+/** Asks whether to switch on a mod just installed. Closing it leaves the mod
+ * off, and that button has the focus. */
+function askTurnOn(name: string): Promise<boolean> {
+  $("turn-on-title").textContent = installedOff(name);
+  return new Promise((resolve) => {
+    let answer = false;
+    $("turn-on-yes").onclick = () => {
+      answer = true;
+      turnOnDialog.close();
+    };
+    $("turn-on-no").onclick = () => turnOnDialog.close();
+    turnOnDialog.addEventListener("close", () => resolve(answer), { once: true });
+    turnOnDialog.showModal();
+  });
+}
+
+/** After an install: asks whether to switch a new mod on, then says how it
+ * was left and what became of its program. */
+async function finishInstall(o: Overview, preview: PackagePreview): Promise<void> {
+  const row = o.rows.find((r) => r.id === preview.id);
+  const answer = o as Overview & { companion?: CompanionResult | null; news?: string | null };
+  const outcome = companionOutcome(answer.companion);
+  // Said besides the install, some of it only once: kept in what is said last.
+  const also = [answer.news, outcome?.text].filter(Boolean).join(" ");
+  const kind = outcome?.error ? "error" : "notice";
+  const ask = askAfterInstall(row, preview.replacing);
+  if (!row || ask === "nothing") {
+    if (outcome) say(outcome.error ? also : `${afterUpdate(preview.name, row?.enabled ?? false)} ${also}`, kind);
+    return;
+  }
+  const on =
+    (ask === "notice" || (await askTurnOn(row.name))) &&
+    (await turnOn("set_enabled", { id: row.id, on: true }, installedOff(row.name)));
+  if (!on) {
+    say(`${leftOff(row.name)} ${also}`.trim(), kind);
+  } else if (also) {
+    // run() has said how switching it on went: keep that, and its colour.
+    const box = $("message");
+    const failed = outcome?.error || box.classList.contains("error");
+    say(`${box.textContent} ${also}`.trim(), failed ? "error" : "notice");
+  }
 }
 
 async function chooseFolder(): Promise<void> {
@@ -247,6 +310,11 @@ interface PackagePreview {
 }
 
 let currentVersion: string | null = null;
+/** The package the install dialog shows, once it is checked. */
+let staged: PackagePreview | null = null;
+/** An install is under way: closing its dialog then discards nothing, and
+ * must not make the window busy just when the next question is due. */
+let installing = false;
 const modDialog = $<HTMLDialogElement>("install-mod-dialog");
 const modPreview = $("mod-preview");
 const modConfirm = $<HTMLButtonElement>("mod-confirm");
@@ -298,6 +366,7 @@ function warnMessage(lines: string[]): void {
 async function stage(work: () => Promise<PackagePreview>, waiting: string, update = false): Promise<void> {
   if (busy) return;
   busy = true;
+  staged = null;
   modConfirm.disabled = true;
   warnMessage([]);
   drawCompanion(null);
@@ -325,6 +394,7 @@ async function stage(work: () => Promise<PackagePreview>, waiting: string, updat
     warnMessage(warnings);
     drawCompanion(preview.companion);
     modConfirm.textContent = update ? "Update" : preview.replacing ? "Replace installed version" : "Install";
+    staged = preview;
     modConfirm.disabled = false;
   } catch (e) {
     packageMessage(String(e), true);
@@ -391,7 +461,7 @@ $("mod-zip").addEventListener("click", async () => {
 });
 $("mod-cancel").addEventListener("click", () => modDialog.close());
 modDialog.addEventListener("close", async () => {
-  if (busy) return;
+  if (busy || installing) return;
   busy = true;
   try {
     await invoke("discard_mod");
@@ -402,20 +472,20 @@ modDialog.addEventListener("close", async () => {
   }
 });
 modConfirm.addEventListener("click", () => {
-  if (busy) return;
+  const preview = staged;
+  if (busy || !preview) return;
   // Only a shown, ticked box asks for the program.
   const withCompanion = !modCompanionBox.parentElement!.hidden && modCompanionBox.checked;
+  installing = true;
   void run("install_mod", { withCompanion }).then(async (o) => {
     if (!o) return;
-    const outcome = companionOutcome((o as Overview & { companion?: CompanionResult | null }).companion);
-    if (outcome) {
-      say(
-        outcome.error ? outcome.text : `Changes apply the next time Wonderdraft starts. ${outcome.text}`,
-        outcome.error ? "error" : "notice",
-      );
-    }
+    browse.draw();
+    await finishInstall(o, preview);
+    installing = false;
     browse.draw();
     await checkUpdates();
+  }).finally(() => {
+    installing = false;
   });
   modDialog.close();
 });
@@ -870,7 +940,7 @@ function drawStart(o: Overview): void {
   // While Wonderdraft runs, look again now and then, so the button comes back
   // when it quits even if this window never gets the focus.
   window.clearTimeout(runningTimer);
-  if (o.running) runningTimer = window.setTimeout(refresh, 5000);
+  if (o.running || startSaid !== null) runningTimer = window.setTimeout(refresh, START_WAIT_MS);
   start.title = o.start_needed
     ? "On macOS, mods load only when Wonderdraft is started from Cartouche."
     : "Starts Wonderdraft with your mods.";
@@ -878,6 +948,7 @@ function drawStart(o: Overview): void {
 
 function draw(o: Overview): void {
   lastOverview = o;
+  if (startSaid !== null && startNoticeDone(o.running, o.loader.kind === "ours", Date.now() - startSaid)) say(null);
   currentVersion = o.version;
   drawSetup(o);
   drawChip(o);
@@ -1006,6 +1077,7 @@ function dialogOpen(): boolean {
   return [
     modDialog,
     noticeDialog,
+    turnOnDialog,
     $<HTMLDialogElement>("force-dialog"),
     $<HTMLDialogElement>("terms-dialog"),
     $<HTMLDialogElement>("remove-dialog"),
@@ -1015,8 +1087,7 @@ function dialogOpen(): boolean {
   );
 }
 
-/** Redraws from a fresh overview, unless a command or dialog is in the way.
- * The list refresh at start can finish after the first overview. */
+/** Redraws from a fresh overview, unless a command or dialog is in the way. */
 async function refreshOverview(): Promise<void> {
   if (busy || dialogOpen()) return;
   try {
@@ -1032,7 +1103,10 @@ async function refreshOverview(): Promise<void> {
 const browse = bindBrowse(
   {
     install: installListed,
-    installedIds: () => new Set(lastOverview?.rows.map((r) => r.id) ?? []),
+    installedTag: (id) => {
+      const row = lastOverview?.rows.find((r) => r.id === id);
+      return row ? installedTag(row.enabled) : null;
+    },
     afterBrowse: refreshOverview,
     say,
   },
@@ -1102,7 +1176,8 @@ $("open-mods").addEventListener("click", () => run("open_mods_folder"));
  * Wonderdraft runs, it looks again every 5 s so the Start button comes back. */
 async function refresh(): Promise<void> {
   if (busy || dialogOpen()) {
-    if (lastOverview?.running) runningTimer = window.setTimeout(refresh, 5000);
+    window.clearTimeout(runningTimer);
+    if (lastOverview?.running || startSaid !== null) runningTimer = window.setTimeout(refresh, START_WAIT_MS);
     return;
   }
   try {
@@ -1121,7 +1196,17 @@ async function refresh(): Promise<void> {
 }
 let lastRefreshNotice: string | null = null;
 window.addEventListener("focus", () => void refresh());
+
+/** The list refresh at start can finish after the first draw and block (or
+ * unblock) a mod: wait for it, then redraw once nothing is in the way. */
+async function redrawAfterStartList(): Promise<void> {
+  await invoke("wait_start_list").catch(() => {});
+  while (busy || dialogOpen()) await new Promise((resolve) => window.setTimeout(resolve, 500));
+  await refreshOverview();
+}
+
 void run("overview").then(async () => {
+  void redrawAfterStartList();
   void checkAppUpdate();
   await checkUpdates();
   await refreshOverview();

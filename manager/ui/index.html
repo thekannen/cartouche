@@ -288,8 +288,18 @@
       </div>
     </dialog>
 
+    <dialog id="turn-on-dialog" aria-labelledby="turn-on-title" aria-describedby="turn-on-text">
+      <h2 id="turn-on-title"></h2>
+      <p id="turn-on-text">Mods run inside Wonderdraft with full access to your computer. Turn it on now?</p>
+      <div class="buttons">
+        <button type="button" id="turn-on-no" autofocus>Leave it off</button>
+        <button type="button" id="turn-on-yes">Turn it on</button>
+      </div>
+    </dialog>
+
     <dialog id="notice-dialog" aria-labelledby="notice-title" aria-describedby="notice-text">
       <h2 id="notice-title">Mods from other people</h2>
+      <p id="notice-lead" hidden></p>
       <p id="notice-text">
         Mods are made by other people and run inside Wonderdraft with full access to your computer, like Wonderdraft itself. Only turn on mods from authors you trust. A listed mod's first version was read before listing; its updates were not. Cartouche and its owner are not responsible for what mods do.
       </p>

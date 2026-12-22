@@ -1,6 +1,6 @@
 # Known limitations
 
-What Cartouche 1.2.0 does not do, or has not been tested on. Updated each
+What Cartouche 1.2.2 does not do, or has not been tested on. Updated each
 release from that release's acceptance tests.
 
 ## By design
@@ -96,6 +96,7 @@ one you have.
 - Linux on a desktop computer rather than WSL2, and distributions other than
   Ubuntu 24.04.
 - On Linux: Cartouche's applications-menu entry and the update banner.
-- **Update now on macOS and Linux** from a real release: the checks ran
-  against the signed 1.2.0 Mac app and in tests, but no installed
-  Cartouche has yet updated itself this way.
+- **Update now on Linux,** through to the end. It was tested up to the
+  password: without it nothing changes and Cartouche shows the command to
+  run yourself. On macOS it was tested from 1.2.1 to a signed and notarized
+  test version, not yet to a published release.

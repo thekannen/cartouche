@@ -47,8 +47,9 @@ export function hostOf(url: string): string {
 export interface BrowseHooks {
   /** Opens the install preview for a listed entry. */
   install(entry: BrowseEntry): void;
-  /** Ids installed right now (the overview may be newer than the list). */
-  installedIds(): Set<string>;
+  /** The tag for a mod installed right now, or null (the overview may be
+   * newer than the list). */
+  installedTag(id: string): string | null;
   /** Runs after every list read: the overview may have changed under it. */
   afterBrowse(): Promise<void>;
   say(text: string, kind: "error" | "notice"): void;
@@ -232,7 +233,6 @@ export function bindBrowse(hooks: BrowseHooks, showTerms: () => void): { load():
       ),
       sort.value as SortMode,
     );
-    const installed = hooks.installedIds();
 
     for (const entry of shown) {
       const meta = el("div", { className: "mono muted" });
@@ -240,8 +240,9 @@ export function bindBrowse(hooks: BrowseHooks, showTerms: () => void): { load():
       metaFor.set(entry.repo, [...(metaFor.get(entry.repo) ?? []), meta]);
 
       const actions = el("div", { className: "browse-actions" });
-      if (entry.installed || installed.has(entry.id)) {
-        actions.append(el("span", { className: "tag", textContent: "Installed" }));
+      const installed = hooks.installedTag(entry.id) ?? (entry.installed ? "Installed" : null);
+      if (installed) {
+        actions.append(el("span", { className: "tag", textContent: installed }));
       } else if (entry.elsewhere) {
         const tag = el("span", { className: "tag", textContent: entry.elsewhere });
         tag.title = "This mod doesn't run on this computer, so it can't be installed here.";

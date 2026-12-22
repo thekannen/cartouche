@@ -10,7 +10,7 @@ pub use cartouche_core::net::{list_base, refresh, ListBase, Refresh};
 use cartouche_core::state::StateDir;
 use std::{
     collections::HashMap,
-    sync::Mutex,
+    sync::{Arc, Condvar, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -84,6 +84,42 @@ pub fn latest_manifest_by(repo: &str, deadline: Instant) -> Result<Release, Stri
     Ok(release)
 }
 
+/// The longest the window waits for the list refresh at start.
+pub const START_WAIT: Duration = Duration::from_secs(120);
+
+/// Whether the community list's refresh at start is still going.
+#[derive(Clone, Default)]
+pub struct StartRefresh(Arc<(Mutex<bool>, Condvar)>);
+
+/// The refresh is over when this is dropped.
+pub struct Refreshing(StartRefresh);
+
+impl StartRefresh {
+    pub fn begin(&self) -> Refreshing {
+        self.set(true);
+        Refreshing(self.clone())
+    }
+
+    /// Returns when no refresh is going, or after `longest`.
+    pub fn wait(&self, longest: Duration) {
+        let (going, changed) = &*self.0;
+        let going = going.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = changed.wait_timeout_while(going, longest, |going| *going);
+    }
+
+    fn set(&self, on: bool) {
+        let (going, changed) = &*self.0;
+        *going.lock().unwrap_or_else(PoisonError::into_inner) = on;
+        changed.notify_all();
+    }
+}
+
+impl Drop for Refreshing {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +145,28 @@ mod tests {
             "ab".repeat(32)
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn waiting_ends_with_the_refresh_at_start() {
+        let refresh = StartRefresh::default();
+        let long = Duration::from_secs(60);
+        let started = Instant::now();
+        refresh.wait(long); // nothing going
+
+        let going = refresh.begin();
+        refresh.wait(Duration::from_millis(20)); // gives up, still going
+        let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ending = over.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            ending.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(going);
+        });
+        refresh.wait(long);
+        assert!(over.load(std::sync::atomic::Ordering::SeqCst), "it waited");
+        assert!(thread.join().is_ok());
+        assert!(started.elapsed() < long);
     }
 
     /// The same-repo rule itself is tested in core (`check_download`).

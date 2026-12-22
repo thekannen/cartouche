@@ -233,9 +233,33 @@ fn set_version_names_the_current_install_when_detection_found_nothing() {
 }
 
 #[test]
+fn set_version_refuses_to_rename_a_detected_version() {
+    let (_t, state, exe) = setup();
+    planned(&state, &exe);
+    let exe = exe.to_str().unwrap();
+    let before = fs::read(state.join("settings.json")).unwrap();
+    let out = cartouche(&state, &["--exe", exe, "set-version", "1.2.0"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty(), "it claims no change");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("1.1.8.2") && said.contains("Nothing was changed"),
+        "{said}"
+    );
+    assert_eq!(fs::read(state.join("settings.json")).unwrap(), before);
+    assert_eq!(plan_ids(&state), ["good"]);
+    // Naming it what was detected is no contradiction.
+    ok(&cartouche(
+        &state,
+        &["--exe", exe, "set-version", "1.1.8.2"],
+    ));
+}
+
+#[test]
 fn set_version_that_cannot_plan_empties_the_plan() {
     let (t, state, exe) = setup();
     planned(&state, &exe);
+    fs::remove_file(state.join("last_run.json")).unwrap();
     fs::rename(state.join("mods"), t.path().join("mods-away")).unwrap();
     fs::write(state.join("mods"), b"not a folder").unwrap();
     let out = cartouche(

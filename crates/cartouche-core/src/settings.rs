@@ -6,6 +6,7 @@ use crate::state::StateDir;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
@@ -73,22 +74,24 @@ impl Settings {
         Ok(())
     }
 
-    /// Accept a version reported by the loader for this installation.
-    pub fn detect_version(&mut self, state: &StateDir, fingerprint: &Fingerprint) -> bool {
-        let Some(run) = crate::last_run::read(state) else {
-            return false;
-        };
-        let Some(found) = run.version_setting_for(fingerprint) else {
-            return false;
-        };
+    /// The version the loader reported for this installation at its last
+    /// start, trimmed. It replaces a name given by hand (`detect_version`).
+    pub fn reported_version(state: &StateDir, fingerprint: &Fingerprint) -> Option<String> {
+        let run = crate::last_run::read(state)?;
+        let found = run.version_setting_for(fingerprint)?;
         // Stored names are trimmed (`name_version`): compare trimmed, or a
         // padded value would rewrite settings and the plan on every overview.
-        let version = found.value.trim();
-        if self.version_for(fingerprint) == Some(version) {
-            return false;
+        Some(found.value.trim().to_string()).filter(|version| !version.is_empty())
+    }
+
+    /// Accept a version reported by the loader for this installation.
+    pub fn detect_version(&mut self, state: &StateDir, fingerprint: &Fingerprint) -> bool {
+        match Self::reported_version(state, fingerprint) {
+            Some(version) if self.version_for(fingerprint) != Some(version.as_str()) => {
+                self.name_version(fingerprint, &version).is_ok()
+            }
+            _ => false,
         }
-        let version = version.to_string();
-        self.name_version(fingerprint, &version).is_ok()
     }
 
     /// Names this install's version by hand (`cartouche set-version`, the
@@ -115,24 +118,60 @@ impl Settings {
     }
 }
 
-/// Create the parent folder, write `<path>.tmp`, rename it over `path`.
+/// A name beside `path` that no other write uses, in this process or another:
+/// the manager and the command line may save the same file at once.
+fn temporary(path: &std::path::Path) -> PathBuf {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let write = WRITES.fetch_add(1, Ordering::Relaxed);
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{}-{write}.tmp", std::process::id()));
+    PathBuf::from(name)
+}
+
+/// Create the parent folder, write a temporary file beside `path`, rename it
+/// over `path`. The temporary file is removed when either step fails.
 pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    let tmp = temporary(path);
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fingerprint::Stamp;
+
+    #[test]
+    fn two_writes_of_one_file_never_share_a_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.json");
+        let (one, two) = (temporary(&path), temporary(&path));
+        assert_ne!(one, two);
+        assert_eq!(one.parent(), path.parent());
+        let pid = std::process::id().to_string();
+        assert!(one.to_string_lossy().contains(&pid), "{}", one.display());
+
+        // Another program's half-written file is left alone.
+        std::fs::write(&one, b"half").unwrap();
+        write_atomic(&path, b"whole").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+        assert_eq!(std::fs::read(&one).unwrap(), b"half");
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.json");
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_atomic(&path, b"x").is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     fn fp(size: i64) -> Fingerprint {
         let stamp = |name: &str| Stamp {
@@ -175,7 +214,11 @@ mod tests {
             version: "1.1.8.2".into(),
         });
         s.save(&state).unwrap();
-        assert!(!dir.path().join("state/settings.json.tmp").exists());
+        let left: Vec<_> = std::fs::read_dir(dir.path().join("state"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["settings.json"], "no temporary file is left");
         assert_eq!(Settings::load(&state).unwrap(), s);
         // A second save replaces the first.
         s.enabled.insert("example-hello".into(), false);

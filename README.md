@@ -34,6 +34,28 @@ Megasploot or Tailwind Games, LLC.
   Wonderdraft and changes nothing else. One click puts plain Wonderdraft
   back.
 
+## Build mods for Wonderdraft!
+
+Is there a tool you wish Wonderdraft had? Build it, and share it with other
+mapmakers. A mod is a folder with a `mod.json` and a GDScript file. It can
+add a settings panel, work with the open map, and call Wonderdraft's own
+classes, with undo.
+
+- **Get started:** [write your first mod](https://knownframe.com/cartouche/docs/writing-mods/),
+  or copy [the example mod](mods/example-hello).
+- **Learn more:** the [developer guide](guide/README.md), its
+  [tutorials](guide/README.md#tutorials) (panels, symbols, labels, paths,
+  regions, export), and the
+  [reference](guide/reference/wonderdraft/README.md) to every Wonderdraft
+  class.
+- **Share it:** add your mod to the
+  [community mods list](https://github.com/thekannen/cartouche-mods), so
+  people can install it from **Browse** in Cartouche.
+  [How to submit a mod](https://knownframe.com/cartouche/docs/submit-a-mod/)
+  walks you through it.
+- **Working with an AI agent?** Give it [llms.txt](llms.txt) or
+  [llms-full.txt](llms-full.txt).
+
 ## Install
 
 Windows, macOS or Linux, with your own copy of Wonderdraft.
@@ -108,19 +130,6 @@ Mods…**), then restart Wonderdraft.
 
 **Back to plain Wonderdraft:** close Wonderdraft, then press **Uninstall**
 in Cartouche. Your mods and their settings are kept in case you come back.
-
-## Write mods
-
-A Cartouche mod is a folder with a `mod.json` and a GDScript file. It can
-add a settings panel, work with the open map, and call Wonderdraft's own
-classes, with undo.
-
-- [Developer guide](guide/README.md): your first mod, testing, sharing.
-- [Tutorials](guide/README.md#tutorials): panels, symbols, labels, paths,
-  regions, export.
-- [Reference](guide/reference/wonderdraft/README.md): every Wonderdraft
-  class, with its signals, properties and methods.
-- For AI agents: [llms.txt](llms.txt) and [llms-full.txt](llms-full.txt).
 
 ## Safety and privacy
 

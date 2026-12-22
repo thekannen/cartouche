@@ -865,7 +865,11 @@ mod tests {
         add_mod(&state, "example-hello", r#""1.1.8.2""#);
         let plan = build(&state, &settings, &fp()).unwrap();
         write(&state, &plan).unwrap();
-        assert!(!state.plan().with_extension("json.tmp").exists());
+        assert!(!fs::read_dir(state.root()).unwrap().any(|e| e
+            .unwrap()
+            .path()
+            .extension()
+            .is_some_and(|x| x == "tmp")));
         let v: serde_json::Value =
             serde_json::from_slice(&fs::read(state.plan()).unwrap()).unwrap();
         let obj = v.as_object().unwrap();

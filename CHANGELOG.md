@@ -1,7 +1,25 @@
 # Changelog
 
-## Unreleased
+## 1.2.2 - 2026-12-22
 
+Clearer about which mods are on, and fixes.
+
+- **After an install, Cartouche asks whether to turn the mod on.** A new
+  mod is still installed switched off, which was easy to miss. Leaving it
+  off, or closing the question, changes nothing. If the first-use notice is
+  due, that one asks instead. Updates keep a mod's switch as it was.
+- **Browse** says "Installed, off" for an installed mod that is switched off.
+- **Developer page:** a saved project or test map that has since been
+  deleted no longer blocks every other change on the page. Starting a
+  development run names the one that is missing.
+- "Starting Wonderdraft…" goes away once Wonderdraft runs, or if it doesn't
+  start.
+- A mod the community list blocks, or stops blocking, while Cartouche opens
+  is shown so at once, not only after you leave the window and come back.
+- `cartouche set-version` refuses to rename a version Wonderdraft reported
+  itself, instead of saying it did.
+- The Cartouche window and the `cartouche` command line can no longer mix
+  up their temporary files when both save the same file at once.
 - **Fixed on macOS and Linux:** Cartouche took any program whose name
   starts with "wonderdraft", such as `wonderdraft-tools`, for a running
   Wonderdraft, and refused to install or change mods. It now looks for

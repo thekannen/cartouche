@@ -676,7 +676,7 @@ fn check_own(path: &Path, text: &str) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Writes `override.cfg.tmp` beside `override.cfg`, then renames it over
+/// Writes a temporary file beside `override.cfg`, then renames it over
 /// that (one folder, so one volume): the file is never truncated in place.
 /// `PermissionDenied` (creating the temporary file under Program Files, or
 /// replacing a read-only file) becomes `NeedsAdmin`. Verified by the unit
@@ -1606,7 +1606,11 @@ mod tests {
         install(&dir, &state, &opts()).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), ours(&state));
         assert_eq!(fs::read_to_string(&other).unwrap(), old);
-        assert!(!dir.join("override.cfg.tmp").exists());
+        assert!(!fs::read_dir(&dir).unwrap().any(|e| e
+            .unwrap()
+            .path()
+            .extension()
+            .is_some_and(|x| x == "tmp")));
     }
 
     #[test]

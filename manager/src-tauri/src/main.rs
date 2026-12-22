@@ -30,6 +30,17 @@ fn overview(ctx: Shared<'_>) -> Answer {
     with(ctx, commands::overview)
 }
 
+/// Returns once the list refresh at start is over, so the window can redraw
+/// from it. An event could be sent before the window listens. It waits on the
+/// blocking pool: other commands need the async workers meanwhile.
+#[tauri::command]
+async fn wait_start_list(refresh: State<'_, listing::StartRefresh>) -> Result<(), String> {
+    let refresh = refresh.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || refresh.wait(listing::START_WAIT))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command(async)]
 fn set_install_dir(ctx: Shared<'_>, path: String) -> Answer {
     with(ctx, |c| commands::set_install_dir(c, &path))
@@ -389,9 +400,12 @@ fn main() {
             // Refresh the community list at start, off the window's thread and
             // without the context held, then replan so blocked mods drop out.
             let handle = app.handle().clone();
+            // Dropped when the thread ends, however it ends.
+            let refreshing = app.state::<listing::StartRefresh>().begin();
             let spawned = std::thread::Builder::new()
                 .name("cartouche-start-list".into())
                 .spawn(move || {
+                    let _refreshing = refreshing;
                     let shared: Shared<'_> = handle.state();
                     let Ok((state, base)) = list_place(&shared) else {
                         return;
@@ -410,9 +424,11 @@ fn main() {
         })
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(ctx))
+        .manage(listing::StartRefresh::default())
         .manage(Mutex::new(packages::Pending::<packages::Staged>::default()))
         .invoke_handler(tauri::generate_handler![
             overview,
+            wait_start_list,
             set_install_dir,
             set_version,
             set_enabled,
