@@ -44,7 +44,7 @@ copies it with your local paths left out, ready to paste into a bug report.
 | Loaded (startup health unverified) | Cartouche started your script. A mistake may still have cut `_cartouche_init` or `_ready` short: [look for it with print](#find-out-why-it-does-the-wrong-thing). |
 | skipped: script failed to load | There is a mistake in how the script is written, so none of it ran. See the list below. |
 | skipped: not a Node | The script's first line isn't `extends Node`. |
-| failed: did not finish | Wonderdraft closed while your mod was starting. Using something that is `null` can do that. |
+| failed: did not finish | Wonderdraft closed while your mod was starting. Calling a function on something that is `null` can do that: see [When Wonderdraft closes by itself](#when-wonderdraft-closes-by-itself). |
 | failed: startup declined | `_cartouche_init` returned `false`. |
 | skipped: changed since plan | A file changed while the run was starting. Run it again. |
 
@@ -66,11 +66,11 @@ Wonderdraft and find the message. Then put it back.
 ## Find out why it does the wrong thing
 
 Some mistakes are silent. If you call a function that doesn't exist, no log
-says so, and the script carries on with the next line. Using something that is
-`null` can close Wonderdraft at once. You find these with `print`.
+says so, and the script carries on with the next line. You find these with
+`print`.
 
-Suppose the **Say hello** button shows no greeting. It calls this function, and
-one name in it is misspelt:
+Suppose the **Say hello** button shows **Null** instead of a greeting. It calls
+this function, and one name in it is misspelt:
 
 ```gdscript
 func _on_say_hello():
@@ -101,6 +101,22 @@ func _on_say_hello():
 
 4. Fix it, run again, and take the `print` lines out.
 
+### When Wonderdraft closes by itself
+
+Calling a function on something that is `null`, such as
+`_panel.CreateNote("Hi")` when there is no panel, can close Wonderdraft at once. The output log is then often
+empty: even the lines printed before the mistake are lost. So `print` can't
+find this one.
+
+Undo your last change and run again. If it starts, the mistake is in that
+change. Look there for a name followed by `.` and a function, and check that
+name for `null` first:
+
+```gdscript
+if _panel != null:
+	_panel.CreateNote("Hi")
+```
+
 Three habits save time:
 
 - Change a few lines at a time, and run after each change.
@@ -109,8 +125,7 @@ Three habits save time:
   script does with `_panel`.
 
 > **Note:** What the logs show was tested in Wonderdraft 1.1.8.2 on Windows,
-> 2026-12-24, started directly. Untested from the Developer page, and on macOS
-> and Linux.
+> 2026-12-24, from the Developer page. Untested on macOS and Linux.
 
 ## The cartouche command
 

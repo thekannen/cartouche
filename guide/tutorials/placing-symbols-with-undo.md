@@ -19,7 +19,7 @@ func place_symbol(texture_path, position, radius):
 		"radius": radius,
 		"type": "symbol",
 		"mirror": false,
-		"sample": false,
+		"sample": null,
 		"custom_colors": null,
 		"custom_color_mode": 0,
 	}
@@ -43,6 +43,9 @@ Four steps, all in one function:
    `false` means "placed"; `true` would mean "erased".
 4. **`set_modified()`** marks the map as changed, because `load_sprite`
    alone doesn't.
+
+> **Note:** Leave `sample` as `null`. With `false`, the symbol is drawn solid
+> black.
 
 > **Note:** Keep all four steps in one function, and pass the serialized
 > copies, not the node. Undo of a record that held the node itself was not
@@ -115,7 +118,7 @@ func place_many(texture_path, positions, radius):
 	for p in positions:
 		var record = {"texture": texture_path, "position": p, "rotation": 0.0,
 			"scale": Vector2(1, 1), "z_index": 0, "offset": Vector2(0, 0),
-			"radius": radius, "type": "symbol", "mirror": false, "sample": false,
+			"radius": radius, "type": "symbol", "mirror": false, "sample": null,
 			"custom_colors": null, "custom_color_mode": 0}
 		var node = canvas.paint_sprite.load_sprite(record)
 		if node != null:
