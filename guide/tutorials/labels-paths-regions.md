@@ -31,6 +31,25 @@ itself. `set_text` then sets its text.
 > **Note:** Leave the font alone. Setting a font by name on a label once
 > closed Wonderdraft; the label panel's font list is the safe way.
 
+## Try it
+
+This adds a red label in the middle of the open map. Connect it to a button, as
+[Make it your own](../getting-started/make-it-your-own.md#3-put-a-tutorials-code-to-work)
+shows:
+
+```gdscript
+func _on_label():
+	var g = get_node("/root/global")
+	if g.canvas == null:
+		print("my-mod: open a map first")
+		return
+	add_label("Here be dragons", Vector2(g.map_width, g.map_height) / 2, 48, Color(0.7, 0.1, 0.1))
+```
+
+The next two functions work the same way. Their `points` is a list of places on
+the map, such as `[Vector2(200, 200), Vector2(600, 300), Vector2(900, 800)]`, and
+their style is a texture, such as `g.path_styles[0]` or `g.border_styles[0]`.
+
 ## A path
 
 ```gdscript

@@ -14,6 +14,10 @@ func _cartouche_init(info):
 	_data_dir = info["data_dir"]
 ```
 
+If your script already has a `_cartouche_init`, don't add a second one: put the
+`var _data_dir` line at the top of the file, and the `_data_dir = …` line inside
+the one you have. The functions below need both.
+
 `info["data_dir"]` is a folder Cartouche made for your mod. It survives
 Wonderdraft restarts and updates of your mod. It is kept when the user
 removes your mod, unless they choose to delete its data too.
@@ -40,7 +44,7 @@ func save_state(state):
 ```
 
 Write to a temporary file, then rename it over the real one. If Wonderdraft
-closes halfway through, the old file is still whole.
+closes halfway through, one whole file is left, and `load_state` below finds it.
 
 ## Load it back
 
@@ -48,6 +52,8 @@ closes halfway through, the old file is still whole.
 func load_state():
 	var path = _data_dir + "/state.json"
 	var f = File.new()
+	if not f.file_exists(path):
+		path += ".tmp"
 	if not f.file_exists(path) or f.open(path, File.READ) != OK:
 		return {}
 	var text = f.get_as_text()

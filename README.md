@@ -37,12 +37,13 @@ Megasploot or Tailwind Games, LLC.
 ## Build mods for Wonderdraft!
 
 Is there a tool you wish Wonderdraft had? Build it, and share it with other
-mapmakers. A mod is a folder with a `mod.json` and a GDScript file. It can
+mapmakers. A mod is a folder with a `mod.json` and a script, both plain text. It can
 add a settings panel, work with the open map, and call Wonderdraft's own
 classes, with undo.
 
-- **Get started:** [write your first mod](https://knownframe.com/cartouche/docs/writing-mods/),
-  or copy [the example mod](mods/example-hello).
+- **Get started:** [make your first mod](https://knownframe.com/cartouche/docs/mods/your-first-mod/), with no experience needed,
+  or copy the [starter](https://github.com/thekannen/cartouche-mod-starter),
+  which also makes your releases.
 - **Learn more:** the [developer guide](guide/README.md), its
   [tutorials](guide/README.md#tutorials) (panels, symbols, labels, paths,
   regions, export), and the
@@ -91,8 +92,8 @@ Windows, macOS or Linux, with your own copy of Wonderdraft.
    [Releases](https://github.com/thekannen/cartouche/releases/latest). It
    runs on Intel and Apple Silicon Macs.
 2. **Unzip it** and drag **Cartouche.app** into Applications.
-3. **Open Cartouche.** It offers `/Applications/Wonderdraft.app`; choose
-   it, then press **Install loader**. Nothing inside Wonderdraft.app
+3. **Open Cartouche.** It offers `/Applications/Wonderdraft.app`; press
+   **Use this app**, then **Install loader**. Nothing inside Wonderdraft.app
    changes: Cartouche keeps its files in `~/.cartouche`.
 4. **Start Wonderdraft from Cartouche** (**Start Wonderdraft** at the top
    of its window) whenever you want your mods. Opening Wonderdraft from the
@@ -110,7 +111,7 @@ The Mac app is signed and notarized. The full steps are in
 2. **Install it:** `sudo apt install ./cartouche-<version>-linux-amd64.deb`.
 3. **Open Cartouche** from your applications menu. It offers
    `/opt/Wonderdraft`, where Wonderdraft's own `.deb` installs it; press
-   **Install loader**. If Cartouche says it can't write there, make the
+   **Use this folder**, then **Install loader**. If Cartouche says it can't write there, make the
    folder yours with `sudo chown "$USER" /opt/Wonderdraft` and try again.
    Cartouche asks for root only for **Update now**, through pkexec, to
    install its own new package.

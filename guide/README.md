@@ -12,18 +12,30 @@ Megasploot or Tailwind Games, LLC.
 
 ## Getting started
 
+Never made a mod? Follow these five steps in order. They go from an empty
+folder to a mod other people can install, and assume no experience.
+
 1. [Your first mod](getting-started/your-first-mod.md): from nothing to a mod running in Wonderdraft.
-2. [mod.json](getting-started/mod-json.md): the file that describes your mod.
-3. [The entry script](getting-started/the-entry-script.md): how your script starts, and Godot 3.0's GDScript.
-4. [Testing your mod](getting-started/testing.md): development runs, logs and diagnostics.
-5. [Sharing your mod](getting-started/sharing.md): ZIPs, releases, `sha256` and updates.
-6. [Rules for mods](getting-started/rules.md): what no mod may do.
+2. [A settings panel](tutorials/a-settings-panel.md): something to see and press.
+3. [Testing your mod](getting-started/testing.md): development runs, logs and finding mistakes.
+   Then [make it your own](getting-started/make-it-your-own.md): your name, your idea.
+4. [Sharing your mod](getting-started/sharing.md): GitHub, releases and updates, in your browser.
+5. [Submit it to the community list](https://knownframe.com/cartouche/docs/submit-a-mod/): the pull request, step by step.
+
+The [starter](https://github.com/thekannen/cartouche-mod-starter) is a small
+finished mod to copy, with a script that makes its releases.
+
+More to know:
+
+- [mod.json](getting-started/mod-json.md): the file that describes your mod.
+- [The entry script](getting-started/the-entry-script.md): how your script starts, and Godot 3.0's GDScript.
+- [Rules for mods](getting-started/rules.md): what no mod may do.
 
 ## Tutorials
 
 One idea each, with short code you can copy.
 
-- [A settings panel](tutorials/a-settings-panel.md)
+- [A settings panel](tutorials/a-settings-panel.md) (step 2 above)
 - [Saving mod data](tutorials/saving-mod-data.md)
 - [Reading the map](tutorials/reading-the-map.md)
 - [Placing symbols with undo](tutorials/placing-symbols-with-undo.md)

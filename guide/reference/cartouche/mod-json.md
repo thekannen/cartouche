@@ -28,7 +28,7 @@ below. Fields Cartouche does not know are ignored.
 | Field | Type | Required | Rule |
 | --- | --- | --- | --- |
 | `app` | String | no | The app the mod is for: `wonderdraft` (any case). A mod without it is a Wonderdraft mod. |
-| `id` | String | yes | 2 to 40 characters: lowercase letters, digits and `-`, starting with a letter or digit. The mod's folder must have this name. |
+| `id` | String | yes | 2 to 40 characters: lowercase letters, digits and `-`, starting with a letter or digit. In Cartouche's mods folder, the mod's folder must have this name; installing sees to that. |
 | `name` | String | yes | 1 to 80 characters. Shown in the manager and the Mods menu. |
 | `version` | String | yes | Not empty. Any scheme; Cartouche compares release versions as `X.Y.Z` when it checks for updates. |
 | `entry` | String | yes | The entry script: a relative path with `/` separators, ending in `.gd`, with no `..`, `.`, drive, colon or leading slash. The file must exist. |
@@ -114,17 +114,20 @@ on the mod's details in the manager, in `cartouche validate`
 ## The folder
 
 - Every file and folder name in the mod must be ASCII.
+- At most 5000 files, in folders at most 16 deep.
+- No links (shortcuts made by the file system): **link in mod folder**.
 - Version-control folders (`.git`, `.hg`, `.svn` and the like) are skipped,
   both in `cartouche validate` and when Cartouche installs a ZIP.
 - In a ZIP, `mod.json` must be at the root or inside one top folder.
 - Cartouche refuses a package that contains a file named `Wonderdraft.exe`,
-  `Wonderdraft.x86_64` or `Wonderdraft.pck`.
+  `Wonderdraft.x86_64` or `Wonderdraft.pck`: **Wonderdraft installation file in
+  mod folder**.
 
 ## When a mod runs
 
 Cartouche plans a mod for a start only if it is turned on and the running
 Wonderdraft version is in `supported_wonderdraft`. If the version isn't
-listed, the mod stays off and shows as unsupported. The user can choose
+listed, the mod stays off and says **off: not declared for** that version. The user can choose
 **Force** to try it anyway, for that one Wonderdraft version. After a
 Wonderdraft update, list the new version once you have tested it, and
 publish a new release.
@@ -134,5 +137,8 @@ Check a mod before you share it:
 ```
 cartouche validate path\to\grid-helper
 ```
+
+[The cartouche command](../../getting-started/testing.md#the-cartouche-command) says where that program
+is, and what to press in Cartouche instead.
 
 The rules on this page come from Cartouche's own tests.

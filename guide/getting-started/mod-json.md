@@ -27,8 +27,9 @@ The short file that tells Cartouche what your mod is called, which script starts
 without it is a Wonderdraft mod, but saying so costs nothing.
 
 **id**: your mod's name for machines. It uses lowercase letters, digits
-and `-`, 2 to 40 characters, such as `grid-helper`. Your folder must have
-the same name. Pick it once: Cartouche keeps a mod's on/off setting and its
+and `-`, 2 to 40 characters, such as `grid-helper`. In Cartouche's
+mods folder, your mod's folder has the same name; installing sees to that.
+Pick it once: Cartouche keeps a mod's on/off setting and its
 data folder under this id, so a changed id is a different mod.
 
 **name**: what people see in the manager and the **Mods** menu, up to 80
@@ -43,7 +44,7 @@ when it checks for updates.
 
 **supported_wonderdraft**: the Wonderdraft versions you have tested your mod
 on. Cartouche starts your mod only on these. If a user runs another
-version, the mod stays off and shows as unsupported. They can choose
+version, the mod stays off and says **off: not declared for** that version. They can choose
 **Force** to try it on their version anyway.
 
 **icon**: a PNG in your folder, such as `icon.png`. Cartouche shows it
@@ -73,6 +74,9 @@ instead of **Install** there.
 ```
 cartouche validate path\to\grid-helper
 ```
+
+[The cartouche command](testing.md#the-cartouche-command) says where that program
+is, and what to press in Cartouche instead.
 
 This reads `mod.json`, checks every rule and finds the entry script, without
 running anything. It prints the folder's digest, which is the same one

@@ -26,7 +26,7 @@ Wonderdraft's editor scene, so it stays when Wonderdraft reloads the editor
 
 | Name | Value | Description |
 | --- | --- | --- |
-| `LOADER_VERSION` | `"1.0.0"` | The loader's version. Compare it to require a minimum Cartouche. |
+| `LOADER_VERSION` | `"1.2.2"` | The loader's version. Compare it to require a minimum Cartouche. |
 
 ## Method Descriptions
 
@@ -56,7 +56,7 @@ On bad arguments it writes one `panel` line to `loader.log` and returns
 
 ```gdscript
 func _cartouche_init(info):
-	var panel = Cartouche.CreateModTool(self, "settings", "My Mod", "icons/panel.png")
+	var panel = Cartouche.CreateModTool(self, "settings", "My Mod", null)
 	if panel == null:
 		return
 	panel.CreateLabel("Options")
@@ -92,6 +92,6 @@ Each outcome is one of: **started**, **forced**, **skipped:** *reason*, or
 
 The loader writes to `loader.log` in the state folder
 (`%USERPROFILE%\.cartouche` on Windows, `~/.cartouche` on macOS and
-Linux): one line per mod outcome, plus one
-per refused panel call. Your own `print()` output goes to Wonderdraft's
+Linux), or in the run's own folder for a development run: one line per mod
+outcome, plus one per refused panel call or unreadable icon. Your own `print()` output goes to Wonderdraft's
 standard output, which a **Run in Wonderdraft** development run captures.

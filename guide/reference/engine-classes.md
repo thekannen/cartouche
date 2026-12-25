@@ -4,15 +4,14 @@ Classes Wonderdraft's own build of Godot 3.0 adds. Stock Godot's docs don't cove
 
 ## Description
 
-Wonderdraft runs on a custom build of Godot 3.0. Its scripts use seven
-classes that stock Godot 3.0.6 does not have. A mod can use them too,
+Wonderdraft runs on a custom build of Godot 3.0. It has seven classes that
+stock Godot 3.0.6 does not have. A mod can use them too,
 because the mod runs inside that same engine. However:
 
 - Wonderdraft's build reports no argument lists for these classes. Godot's
   `get_method_list()` gives names, with arguments shown as `arg0`, `arg1`, ...
-- None of them is documented by their author. The shapes below are how
-  Wonderdraft's own scripts use them, described in our words. Anything not
-  marked verified is **untested** from a mod.
+- None of them is documented by their author. The shapes below are our
+  own notes. Anything not marked verified is **untested** from a mod.
 - A mod that names one of these classes cannot run in stock Godot, so
   Cartouche's fixture tests can't load it. Guard such code, or keep it in a
   script you load only inside Wonderdraft.

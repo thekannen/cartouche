@@ -137,8 +137,22 @@ moved aside to `cartouche-panel.json.bad`. A remembered value of the wrong
 kind for its control is ignored.
 
 Verified in stock Godot 3.0.6 by the loader's fixture cases (`mod-panel`,
-`panel-values`, `panel-values-corrupt`, `panel-values-tmp-only`). How the
-dock looks inside Wonderdraft is untested.
+`panel-values`, `panel-values-corrupt`, `panel-values-tmp-only`,
+`dock-reload`).
+
+Verified in Wonderdraft 1.1.8.2:
+
+- On Windows, 2026-12-04 and 2026-12-05, with a panel of a note and a check
+  button: the dock's button, tooltip and icon; the panel in Wonderdraft's
+  look; the dock hidden on the start screen; the panel staying open when
+  another map opens, and following the window's size and the skin;
+  Wonderdraft's menus drawn over it; painting on the map beside it; the check
+  button's value kept after a restart.
+- On macOS, 2026-12-22, with the panels of two released mods: check buttons
+  that fit and can be read, dragging a slider, its value kept after a restart,
+  and opening and closing the panel from the dock and the **Mods** menu.
+
+Untested there: how the dropdown and the text box look, and the dock on Linux.
 
 ## Example
 
@@ -146,6 +160,7 @@ dock looks inside Wonderdraft is untested.
 extends Node
 
 var _panel = null
+var _spacing = null
 
 
 func _cartouche_init(info):
@@ -155,10 +170,10 @@ func _cartouche_init(info):
 	_panel.CreateNote("Draws a helper grid over the map.")
 	var on = _panel.CreateCheckButton("Show grid", "show", true)
 	on.connect("toggled", self, "_on_show")
-	_panel.CreateSlider("spacing", 70.0, 10.0, 300.0, 1.0, false)
+	_spacing = _panel.CreateSlider("spacing", 70.0, 10.0, 300.0, 1.0, false)
 	_panel.CreateLabeledDropdownMenu("style", "Style", ["Lines", "Dots"], 0)
 
 
 func _on_show(pressed):
-	print("grid shown: ", pressed, ", spacing ", _panel.Get("spacing"))
+	print("grid shown: ", pressed, ", spacing ", _spacing.value)
 ```

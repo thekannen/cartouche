@@ -5,19 +5,18 @@ Notice when the user opens, creates or saves a map, and do your mod's work at th
 ## Watch, don't hook
 
 Wonderdraft has no "map opened" signal for mods. The steady way is to check
-a few values a couple of times a second, and act when they change:
+a few values several times a second, and act when they change:
 
 ```gdscript
 extends Node
 
-var _last_path = null
 var _last_canvas = null
 var _was_saving = false
 
 
 func _ready():
 	var timer = Timer.new()
-	timer.wait_time = 0.5
+	timer.wait_time = 0.1
 	timer.connect("timeout", self, "_check")
 	add_child(timer)
 	timer.start()
@@ -27,9 +26,8 @@ func _check():
 	if not has_node("/root/global"):
 		return
 	var g = get_node("/root/global")
-	if g.canvas != _last_canvas or g.map_file_path != _last_path:
+	if g.canvas != _last_canvas:
 		_last_canvas = g.canvas
-		_last_path = g.map_file_path
 		if g.canvas != null:
 			_on_map_changed(g.map_file_path)
 	if _was_saving and not g.is_saving:
@@ -47,9 +45,10 @@ func _on_saved(path):
 
 A `Timer` child keeps the check cheap and out of every frame.
 
-- **A map opened or was created:** the canvas or `map_file_path` changes.
-  A new, unsaved map has `map_file_path` of `null`.
-- **A save finished:** `is_saving` goes from `true` back to `false`.
+- **A map opened or was created:** the canvas changes. A new, unsaved map
+  has `map_file_path` of `null`.
+- **A save finished:** `is_saving` goes from `true` back to `false`. A save
+  shorter than the timer's 0.1 seconds can be missed.
 
 > **Note:** Opening a map from the start screen finishes later than the
 > call: `map_file_path` is set at once, and the map is ready when the start

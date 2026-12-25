@@ -13,8 +13,8 @@ defences.
 ```
 
 Cartouche starts your mod only on the Wonderdraft versions in your
-`mod.json`. After an update, users see your mod as unsupported until you
-test it and publish a release that lists the new version. A user can still
+`mod.json`. After an update, your mod stays off for users, marked **off: not
+declared for** their version, until you test it and publish a release that lists the new version. A user can still
 choose **Force** to try it.
 
 > **Note:** When Wonderdraft itself changes, Cartouche pauses all mods
@@ -45,9 +45,9 @@ func place_if_possible(record):
 - `object.has_method("name")` before calling a method.
 - `"name" in object` before reading a property.
 
-Godot 3.0 stops the current function at a missing method or node, prints
-an error, and carries on with everything else. A check turns that into a
-clear message.
+Wonderdraft may carry on without a word after a call to a method that isn't
+there, and using a missing node or value can close it. A check turns that into
+a clear message.
 
 > **Note:** Godot 3.0 has no `has_signal`. Look through
 > `object.get_signal_list()` instead.
@@ -55,7 +55,8 @@ clear message.
 ## 3. Decline to start
 
 Check what you depend on in `_cartouche_init`, and return `false` if
-something is missing:
+something is missing. Put lines like these at the start of your own
+`_cartouche_init`; a script has only one:
 
 ```gdscript
 func _cartouche_init(info):

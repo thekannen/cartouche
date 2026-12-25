@@ -1,85 +1,210 @@
 # Sharing your mod
 
-Package your mod so other people can install it in a few clicks, and update it later.
+Publish your mod so other people can install it in a few clicks, and update it later.
 
-## 1. Check it
+This is step 4 of 5, after [Testing your mod](testing.md). You do it all in
+your web browser. You can practise with `hello-map`, but don't send that one to
+the community list: [make it your own](make-it-your-own.md) first. Before you publish, read the [rules for mods](rules.md).
 
-```
-cartouche validate path\to\my-mod
-```
+## Some words first
 
-Fix anything it reports. It prints the folder's digest when the checks pass.
+- **GitHub** is a website where people keep and share code. It's free.
+- A **repository** is one project's folder on GitHub.
+- A **commit** is a saved change to it.
+- A **release** is a finished version people can download. Cartouche installs
+  mods from releases.
 
-## 2. Make a ZIP
+## 1. Copy the starter
 
-Zip the mod folder so that `mod.json` is at the root of the ZIP or inside
-one top folder:
+The [starter](https://github.com/thekannen/cartouche-mod-starter) is a
+repository with everything a mod needs around it: a licence, a README to fill
+in, and a script that makes your releases.
 
-```
-my-mod-1.0.0.zip
-  my-mod/
-    mod.json
-    main.gd
-    icons/panel.png
-```
+1. Sign up at [github.com](https://github.com/signup), if you have no account,
+   and confirm your email address. Stay signed in: some buttons
+   below show only then.
+2. Open the [starter](https://github.com/thekannen/cartouche-mod-starter) and
+   press **Use this template**, then **Create a new repository**.
+3. Under **Repository name**, type your mod's id, such as `hello-map`.
+4. Choose **Public**. People can't install from a private repository.
+5. Press the green button at the bottom, **Create repository**.
 
-Version-control folders such as `.git` are ignored, so zipping a checkout
-is fine. Cartouche refuses a ZIP that holds a file named `Wonderdraft.exe`,
-`Wonderdraft.x86_64` or `Wonderdraft.pck`, or a `mod.json` deeper than one
-folder down.
+You now have your own copy, at `github.com/YOUR_NAME/hello-map`.
 
-That ZIP is already shareable. A user chooses **Install Mod…** in Cartouche
-and picks the file, reviews what it holds, and installs it. New mods start
-off; the user turns them on.
+## 2. Put your mod in it
 
-## 3. Publish a release
-
-To let people install from a link and get updates, publish on a Git host
-such as GitHub:
-
-1. Make a release tagged with your mod's `version`.
-2. Attach the ZIP.
-3. Attach a **release `mod.json`**: your `mod.json` with two more fields.
+If you want an icon, put a square PNG named `icon.png` in your working folder
+first, and add this line to your `mod.json`, below the `"id"` line:
 
 ```json
-{
-  "app": "wonderdraft",
-  "id": "my-mod",
-  "name": "My Mod",
-  "version": "1.0.0",
-  "entry": "main.gd",
-  "supported_wonderdraft": ["1.1.8.2"],
-  "download": "https://github.com/someone/my-mod/releases/download/1.0.0/my-mod-1.0.0.zip",
-  "sha256": "<64 hex digits>"
-}
+  "icon": "icon.png",
 ```
 
-`download` is the ZIP's address, and `sha256` is the ZIP's SHA-256. On
-Windows:
+1. In your repository, click the folder `mod`. It holds a small example mod.
+2. Press **Add file**, then **Upload files**.
+3. Open your working folder, select the files in it, and drag them in:
+   `mod.json`, `main.gd` and any others. Don't drag the folder itself. Files
+   with the same name replace the example's.
+4. Press **Commit changes**.
+5. Check it: `mod` should list your `mod.json` and `main.gd` directly. Click
+   `mod.json`: it should show your mod's id, not `my-mod`.
 
-```
-certutil -hashfile my-mod-1.0.0.zip SHA256
-```
+The folder is called `mod` whatever your mod's id is. Leave it so.
 
-On macOS, `shasum -a 256 my-mod-1.0.0.zip`; on Linux,
-`sha256sum my-mod-1.0.0.zip`.
+## 3. Fill in the README and the licence
+
+The **README** is the page people see first. The **licence** says what others
+may do with your code; the starter's is MIT, which lets anyone use, change and
+share it.
+
+1. Go back to the front page of your repository and click `README.md`.
+2. Press the pencil (**Edit this file**).
+3. Replace the words in CAPITALS, change the title, and delete the note at the
+   top.
+4. Read **What it touches** and make it true for your mod. Say which online
+   services it uses and why, any account it needs, and any files it touches
+   outside its own data folder. If there are none, it already says so.
+5. Press **Commit changes…**, then **Commit changes**.
+6. Do the same in `LICENSE`: put your name, or your GitHub name, in place of
+   `YOUR NAME`. Change nothing else in it.
+
+## 4. Make a release
+
+1. In your repository, open the **Actions** tab. **Actions** are scripts GitHub
+   runs for you.
+2. On the left, click **Release**. On the right, press **Run workflow**.
+3. Type the version that is in your `mod.json`, such as `0.1.0`, and press the
+   green **Run workflow**.
+4. Wait about a minute, and reload the page if nothing shows. A green tick
+   means your mod is released.
+
+It packed your mod into a ZIP, published it with a second `mod.json` that
+Cartouche installs from, and ran the community list's checks on both.
+
+**A red cross?** Click the run's name. The reason is under **Annotations**.
+
+| It says | What to do |
+| --- | --- |
+| **the release is '0.2.0', but mod/mod.json says version '0.1.0'** | Run it again and type the version from `mod.json`, or change `mod.json` first. |
+| **Version 0.1.0 is already released** | Raise the version in `mod/mod.json`, then run it with the new one. |
+| **mod/mod.json is not valid JSON at line …** | A comma, quote or bracket is missing there or on the line above. |
+| **mod/mod.json is still the starter's example** | Your own files aren't in `mod` yet. Do part 2 again. |
+| **found a second mod.json, mod/hello-map/mod.json** | You uploaded the folder instead of its files. Open `mod`, then `hello-map`, choose **…** and **Delete directory**, then upload the files into `mod`. |
+| **expected exactly one folder with a mod.json in it …, found: hello-map, mod** | The same, but beside `mod`. Delete `hello-map` the same way, then upload the files into `mod`. |
+| **… is released, but the mod list would refuse it** | The lines below it say why. Fix that, raise the version and release again. |
+
+Correct the file in your working folder, then upload it into `mod` again. If you
+correct it on GitHub with the pencil instead, make the same change in your
+working folder, or your next upload brings the mistake back.
+
+## 5. Try it as a user
+
+1. In Cartouche, press **Install Mod…**.
+2. Paste this address, with your own names in it, and press **Preview URL**:
+
+   ```
+   https://github.com/YOUR_NAME/hello-map/releases/latest/download/mod.json
+   ```
+
+3. Press **Install**, and turn the mod on when Cartouche asks.
+4. Press **Start Wonderdraft** and try it.
+
+This is the **installed** copy, the same one other people get. Keep making your
+changes in your working folder, and trying them with **Run in Wonderdraft**:
+an update replaces the installed files.
+
+If it installs, it works for everyone. That address is what you give people;
+put it in your README too.
+
+## Releasing by hand
+
+You don't need this if you used the starter. It's for a mod kept somewhere
+else, or if you'd rather do it yourself.
+
+1. **Make a ZIP** of the mod folder, with `mod.json` at the root of the ZIP or
+   inside one top folder:
+
+   ```
+   my-mod-1.0.0.zip
+     my-mod/
+       mod.json
+       main.gd
+       icons/panel.png
+   ```
+
+   Version-control folders such as `.git` are ignored. Cartouche refuses a
+   ZIP that holds a file named `Wonderdraft.exe`, `Wonderdraft.x86_64` or
+   `Wonderdraft.pck`, or a `mod.json` deeper than one folder down.
+
+   To check it, press **Install Mod…** in Cartouche and choose the ZIP. That
+   ZIP is already shareable: others can install it the same way.
+
+2. **Get its SHA-256**, a long number that changes if the file does. Cartouche
+   uses it to check the download. In a terminal, in the ZIP's folder:
+
+   | System | Type |
+   | --- | --- |
+   | Windows | `certutil -hashfile my-mod-1.0.0.zip SHA256` |
+   | macOS | `shasum -a 256 my-mod-1.0.0.zip` |
+   | Linux | `sha256sum my-mod-1.0.0.zip` |
+
+3. **Write the release `mod.json`**: a copy of your `mod.json`, in another
+   folder, with two more fields. `download` is the address the ZIP will have,
+   and `sha256` is the number from the last step.
+
+   ```json
+   {
+     "app": "wonderdraft",
+     "id": "my-mod",
+     "name": "My Mod",
+     "version": "1.0.0",
+     "entry": "main.gd",
+     "supported_wonderdraft": ["1.1.8.2"],
+     "download": "https://github.com/someone/my-mod/releases/download/1.0.0/my-mod-1.0.0.zip",
+     "sha256": "<64 hex digits>"
+   }
+   ```
+
+4. **Publish the release.** On your repository's page on GitHub, click
+   **Releases**, then **Create a new release** (**Draft a new release** if you
+   have made one before). Under **Choose a tag**, type your mod's version,
+   such as `1.0.0`, and choose **Create new tag**. Drag the ZIP and the release
+   `mod.json` into the box for files, and press **Publish release**.
+
+Don't change the ZIP afterwards: its SHA-256 would no longer match.
+
+## What Cartouche does with it
 
 Users paste the release `mod.json`'s address into **Install Mod…**.
 Cartouche downloads the ZIP and checks it against `sha256` before unpacking
 anything. It also checks that the `mod.json` inside the ZIP matches the
-release one. An install from a link has 120 seconds and 128 MiB.
+release one. An install from a link has 120 seconds and 128 MiB. A new mod
+starts switched off, and Cartouche asks whether to turn it on.
 
 > **Note:** Pasting the ZIP's own address also works, but then there is no
-> `sha256` to check, so Cartouche installs whatever that address serves.
+> `sha256` to check, so Cartouche installs whatever that address serves, and
+> it never finds updates.
 > Point people at the release `mod.json`.
 
-## 4. Updates
+## Updates
 
-For a mod installed from GitHub, Cartouche's **Check for updates** reads
+For a mod installed from **Browse** or from a release `mod.json` address,
+Cartouche's **Check for updates** reads
 the latest release's `mod.json`. When its `version` is newer, Cartouche
 offers **Update**. The update replaces the mod's files and keeps its data
-folder. To make an update available, publish a new release with both
-files.
+folder.
+
+To release an update with the starter:
+
+1. In your working folder's `mod.json`, raise `version`, such as from `0.1.0`
+   to `0.1.1`. Save, and try the mod once more.
+2. Upload the changed files, `mod.json` among them, into `mod` in your
+   repository.
+3. Open **Actions**, then **Release**, press **Run workflow** and type the same
+   version.
+4. In Cartouche, press **Check for updates** to see it arrive.
+
+By hand: publish a new release with both files.
 
 ## A companion program
 
@@ -130,11 +255,14 @@ The list's [RULES.md](https://github.com/thekannen/cartouche-mods/blob/main/RULE
 sets the rest: open source, no self-updating, and disclosure of anything
 the program sends.
 
-To check your release, run `cartouche check-listing owner/name --id my-mod`. It prints
+The starter's **Release** script doesn't add these fields: release a mod with
+a companion by hand. To check that release, run
+`cartouche check-listing owner/name --id my-mod` (see
+[The cartouche command](testing.md#the-cartouche-command)). It prints
 `companion: sha256:<hex> <url>` for each build. See
 [mod.json](../reference/cartouche/mod-json.md) for the fields.
 
-## The community list
+## Next: the community list
 
 Cartouche's manager has a **Browse** page that shows a community list of
 mods. The list holds pointers only: each mod stays in its author's GitHub
@@ -143,5 +271,6 @@ rules on top of the [rules for every mod](rules.md): an open-source
 licence, readable code with no bundled programs, a README that discloses
 network use, no tracking, and free to use.
 
-The list isn't open for submissions yet. This page will say how to submit
-once it is.
+The list is open, and anyone may submit a mod.
+**Step 5: [Submit a mod to the community list](https://knownframe.com/cartouche/docs/submit-a-mod/)**
+shows how, in your browser.

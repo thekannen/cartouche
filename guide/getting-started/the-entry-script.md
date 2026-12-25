@@ -2,6 +2,10 @@
 
 How Cartouche starts your mod's script, in what order, and what it hands you.
 
+A **node** is one part of the running program, such as a button or your mod.
+Nodes sit inside other nodes, like folders in folders; together they are the
+**tree**. A **path** such as `/root/Editor` says where a node is.
+
 ## The shape
 
 ```gdscript
@@ -74,7 +78,8 @@ For more ways to react to maps, see
 
 ## Declining to start
 
-If `_cartouche_init` finds that the mod can't work here, return `false`:
+If `_cartouche_init` finds that the mod can't work here, return `false`. A script
+has only one `_cartouche_init`, so put lines like these at the start of yours:
 
 ```gdscript
 func _cartouche_init(info):
@@ -91,10 +96,16 @@ or none, means carry on.
 
 ## When a mod fails
 
-If your script has an error, Godot prints it and the function stops.
-Cartouche notices that the mod didn't finish starting. It records
-**failed: did not finish**, shows that in the **Mods** menu, and goes on
-with the next mod. One mod's error does not stop the others.
+A mistake in how the script is written, such as a missing `:`, means it can't
+load. Cartouche records **skipped: script failed to load**, shows that in the
+**Mods** menu, and goes on with the next mod.
+
+A mistake that shows only while the script runs is different. It may end the
+function it is in, but the mod still counts as loaded, and other mods start as
+usual. Wonderdraft may say nothing about it:
+[Testing your mod](testing.md#find-out-why-it-does-the-wrong-thing) shows how to
+find it. If Wonderdraft closes while your mod is starting, the outcome is
+**failed: did not finish**.
 
 ## Where to keep state
 
@@ -119,7 +130,7 @@ particular:
 | `Crypto`, `OpenSimplexNoise` | not available (Wonderdraft has its own noise; see [Engine classes](../reference/engine-classes.md)) |
 
 `seed` is a reserved name in 3.0, so don't name a variable `seed`. Use
-`tab` indentation, as Wonderdraft's own scripts do.
+tabs to indent, and never mix tabs and spaces in one file.
 
 The [Godot 3.0 class reference](https://docs.godotengine.org/en/3.0/classes/)
 is the right one to read.

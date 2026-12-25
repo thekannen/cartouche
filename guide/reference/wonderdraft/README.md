@@ -1,6 +1,6 @@
 # Wonderdraft classes
 
-Every class in Wonderdraft's scripts, with its signals, properties and methods, grouped by what it does.
+The parts of Wonderdraft a mod can work with, with their signals, properties and methods, grouped by what they do.
 
 Wonderdraft is not built for mods: these are its own classes, and names can change in any update. Prefer the members described here. Wonderdraft's internals (names starting with `_`) are left out. See [Surviving Wonderdraft updates](../../tutorials/surviving-wonderdraft-updates.md).
 

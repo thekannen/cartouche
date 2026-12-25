@@ -19,8 +19,8 @@ func export_png(path):
 
 Wonderdraft's [ExportDialog](../reference/wonderdraft/ExportDialog.md)
 keeps the export settings in its own properties. Picking a file in it emits
-`file_selected(path)`, and its handler renders the whole map at full size
-to that file. Your mod emits the same signal with a path of its own.
+`file_selected(path)`, and Wonderdraft saves the whole map at full size to
+that file. Your mod emits the same signal with a path of its own.
 
 | Property | Values |
 | --- | --- |
@@ -38,6 +38,26 @@ step and doesn't change the map.
 
 > **Note:** Ask the user where to save, or save inside your data folder.
 > Never overwrite a file the user didn't choose.
+
+## Try it
+
+This saves the open map as `my-map.png` in your mod's data folder. Connect it to
+a button, as
+[Make it your own](../getting-started/make-it-your-own.md#3-put-a-tutorials-code-to-work)
+shows. `_data_dir` comes from [Saving mod data](saving-mod-data.md):
+
+```gdscript
+func _on_export():
+	if get_node("/root/global").canvas == null:
+		print("my-mod: open a map first")
+		return
+	if not export_png(_data_dir + "/my-map.png"):
+		print("my-mod: Wonderdraft is busy; try again")
+```
+
+To find the picture after a development run, press **Open test logs** on
+Cartouche's **Developer** page, then open `data` and the folder with your mod's
+id. Copy it out if you want to keep it: old runs are deleted.
 
 ## What is allowed
 

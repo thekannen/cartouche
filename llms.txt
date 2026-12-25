@@ -5,11 +5,12 @@
 > reading order; llms-full.txt has them all in one file.
 
 - [Cartouche developer guide](guide/README.md): How to write, test and share mods for Wonderdraft with Cartouche, and how to work with Wonderdraft's own classes.
-- [Your first mod](guide/getting-started/your-first-mod.md): From an empty folder to a mod running inside Wonderdraft, in about ten minutes.
+- [Your first mod](guide/getting-started/your-first-mod.md): Create your first mod: from an empty folder to a mod running inside Wonderdraft, in about ten minutes.
+- [Testing your mod](guide/getting-started/testing.md): Find out what your mod did, and why it doesn't do what you want.
+- [Make it your own](guide/getting-started/make-it-your-own.md): Turn the practice mod into a new mod with your own name and idea, and use the code in the tutorials.
+- [Sharing your mod](guide/getting-started/sharing.md): Publish your mod so other people can install it in a few clicks, and update it later.
 - [mod.json](guide/getting-started/mod-json.md): The short file that tells Cartouche what your mod is called, which script starts it, and which Wonderdraft versions it runs on.
 - [The entry script](guide/getting-started/the-entry-script.md): How Cartouche starts your mod's script, in what order, and what it hands you.
-- [Testing your mod](guide/getting-started/testing.md): Run your work-in-progress mod in Wonderdraft without installing it, and read what happened.
-- [Sharing your mod](guide/getting-started/sharing.md): Package your mod so other people can install it in a few clicks, and update it later.
 - [Rules for mods](guide/getting-started/rules.md): What a Wonderdraft mod may never do, and what being a mod author means.
 - [A settings panel](guide/tutorials/a-settings-panel.md): Give your mod a panel in Cartouche's mod dock, with controls that remember the user's choices.
 - [Saving mod data](guide/tutorials/saving-mod-data.md): Keep your mod's own files between Wonderdraft starts, in the one folder that is yours.
@@ -23,7 +24,7 @@
 - [ModTool](guide/reference/cartouche/mod-tool.md): The panel object `Cartouche.CreateModTool` returns. Its helpers fill your panel with controls.
 - [info](guide/reference/cartouche/info.md): The Dictionary your mod's `_cartouche_init(info)` receives.
 - [mod.json](guide/reference/cartouche/mod-json.md): Every field of a mod's manifest, the rule it must follow, and the error you get when it doesn't.
-- [Wonderdraft classes](guide/reference/wonderdraft/README.md): Every class in Wonderdraft's scripts, with its signals, properties and methods, grouped by what it does.
+- [Wonderdraft classes](guide/reference/wonderdraft/README.md): The parts of Wonderdraft a mod can work with, with their signals, properties and methods, grouped by what they do.
 - [Node paths](guide/reference/node-paths.md): Where things are in Wonderdraft's scene tree, as a mod sees it.
 - [Engine classes](guide/reference/engine-classes.md): Classes Wonderdraft's own build of Godot 3.0 adds. Stock Godot's docs don't cover them.
 - [AreaCreatorDialog](guide/reference/wonderdraft/AreaCreatorDialog.md): The dialog for creating a detail map from a chosen rectangle of the current map.

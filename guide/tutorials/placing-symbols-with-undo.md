@@ -35,9 +35,8 @@ func place_symbol(texture_path, position, radius):
 
 Four steps, all in one function:
 
-1. **`load_sprite(record)`** on the symbol brush places one symbol. It is
-   the same call Wonderdraft uses when it opens a map, so `record` has the
-   shape of one symbol in a saved map.
+1. **`load_sprite(record)`** on the symbol brush places one symbol. `record`
+   has the same shape as one symbol in a saved map.
 2. **`serialize_sprites([node])`** turns the new node into the form undo
    records keep.
 3. **`record_sprites(brush, serialized, false)`** adds one undo step.
@@ -71,6 +70,28 @@ grouped as `symbols`, `trees` and `mountains`, then by set. A texture's
 > **Note:** Use the textures Wonderdraft has already loaded, as above. Never
 > list or read files out of Wonderdraft's pack yourself; that is not
 > allowed. See [Rules for mods](../getting-started/rules.md).
+
+## Try it
+
+This puts one symbol in the middle of the open map. Connect it to a button, as
+[Make it your own](../getting-started/make-it-your-own.md#3-put-a-tutorials-code-to-work)
+shows, with both functions above in the same file:
+
+```gdscript
+func _on_place():
+	var g = get_node("/root/global")
+	if g.canvas == null:
+		print("my-mod: open a map first")
+		return
+	var sets = g.sprites_lookup["symbols"].keys()
+	var texture = first_texture_in_set("symbols", sets[0]) if sets.size() > 0 else ""
+	if texture == "":
+		print("my-mod: no symbols found")
+		return
+	place_symbol(texture, Vector2(g.map_width, g.map_height) / 2, 43)
+```
+
+To see the names of the sets, print them: `print(sets)`.
 
 ## Size and spacing
 

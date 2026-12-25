@@ -20,18 +20,30 @@ Megasploot or Tailwind Games, LLC.
 
 ## Getting started
 
+Never made a mod? Follow these five steps in order. They go from an empty
+folder to a mod other people can install, and assume no experience.
+
 1. [Your first mod](getting-started/your-first-mod.md): from nothing to a mod running in Wonderdraft.
-2. [mod.json](getting-started/mod-json.md): the file that describes your mod.
-3. [The entry script](getting-started/the-entry-script.md): how your script starts, and Godot 3.0's GDScript.
-4. [Testing your mod](getting-started/testing.md): development runs, logs and diagnostics.
-5. [Sharing your mod](getting-started/sharing.md): ZIPs, releases, `sha256` and updates.
-6. [Rules for mods](getting-started/rules.md): what no mod may do.
+2. [A settings panel](tutorials/a-settings-panel.md): something to see and press.
+3. [Testing your mod](getting-started/testing.md): development runs, logs and finding mistakes.
+   Then [make it your own](getting-started/make-it-your-own.md): your name, your idea.
+4. [Sharing your mod](getting-started/sharing.md): GitHub, releases and updates, in your browser.
+5. [Submit it to the community list](https://knownframe.com/cartouche/docs/submit-a-mod/): the pull request, step by step.
+
+The [starter](https://github.com/thekannen/cartouche-mod-starter) is a small
+finished mod to copy, with a script that makes its releases.
+
+More to know:
+
+- [mod.json](getting-started/mod-json.md): the file that describes your mod.
+- [The entry script](getting-started/the-entry-script.md): how your script starts, and Godot 3.0's GDScript.
+- [Rules for mods](getting-started/rules.md): what no mod may do.
 
 ## Tutorials
 
 One idea each, with short code you can copy.
 
-- [A settings panel](tutorials/a-settings-panel.md)
+- [A settings panel](tutorials/a-settings-panel.md) (step 2 above)
 - [Saving mod data](tutorials/saving-mod-data.md)
 - [Reading the map](tutorials/reading-the-map.md)
 - [Placing symbols with undo](tutorials/placing-symbols-with-undo.md)
@@ -80,33 +92,52 @@ the tests.
 
 # Your first mod
 
-From an empty folder to a mod running inside Wonderdraft, in about ten minutes.
+Create your first mod: from an empty folder to a mod running inside Wonderdraft, in about ten minutes.
+
+You don't need to have made a mod, or written any code, before. The whole
+way, from here to other people installing your mod, is five steps, one page
+each:
+
+1. **Your first mod** (this page)
+2. [A settings panel](../tutorials/a-settings-panel.md)
+3. [Testing your mod](testing.md), then [making it your own](make-it-your-own.md)
+4. [Sharing your mod](sharing.md)
+5. [Submitting it to the community list](https://knownframe.com/cartouche/docs/submit-a-mod/)
+
+> **Note:** Rather change a small finished mod than type one? The
+> [starter](https://github.com/thekannen/cartouche-mod-starter) holds the mod
+> these pages build. You will meet it again in step 4.
 
 ## What you need
 
-- Wonderdraft, installed and working.
-- Cartouche, installed. See [Install Cartouche](../../README.md#install).
-- A text editor. Wonderdraft runs **Godot 3.0** GDScript, so leave out
-  newer syntax: no `:=`, no `->`, no typed variables, and no
-  `Dictionary.get()`. See [The entry script](the-entry-script.md#godot-30-gdscript).
+- **Wonderdraft**, installed and working.
+- **Cartouche**, the free program that runs mods, installed. See
+  [Install Cartouche](../../README.md#install). Start Wonderdraft once with
+  Cartouche's **Start Wonderdraft** button, so Cartouche knows your version.
+- **A text editor made for code.** These pages use
+  [Visual Studio Code](https://code.visualstudio.com/), which is free and
+  runs on Windows, macOS and Linux. Notepad and TextEdit can save your files
+  under a wrong name or in a wrong format.
 
 ## 1. Make the folder
 
-A mod is a folder holding a `mod.json` and at least one `.gd` script.
-Open Cartouche and choose **Open mods folder**. Make a folder there named
-after your mod's id, for example `hello-map`:
+A mod is a folder with two files in it. Make a new folder named `hello-map`
+somewhere easy to find, such as in **Documents**. This is your **working
+folder**: the one you edit and keep.
 
-```
-mods/
-  hello-map/
-    mod.json
-    main.gd
-```
+That name is also your mod's **id**, its name for computers: 2 to 40 lowercase
+letters, digits and `-`.
 
-The id is 2 to 40 characters of lowercase letters, digits and `-`. The
-folder name and the id must match.
+Now open the folder in Visual Studio Code: choose **File ▸ Open Folder…** and
+pick `hello-map`. If it asks whether you trust the authors, say yes: that's
+you.
 
 ## 2. Write mod.json
+
+`mod.json` tells Cartouche what your mod is. In the list on the left of Visual
+Studio Code, point at **HELLO-MAP**, click the **New File** icon beside it, type
+`mod.json` and press Enter. An empty file opens. Copy this in, and save it with
+Ctrl+S (Cmd+S on a Mac):
 
 ```json
 {
@@ -119,12 +150,19 @@ folder name and the id must match.
 }
 ```
 
-`supported_wonderdraft` lists the Wonderdraft versions you have tested.
-Cartouche starts your mod only on those versions. Cartouche's **Wonderdraft**
-page shows which version you have. Every field is explained in
+Keep every quote and comma: one missing comma and Cartouche can't read the
+file. The last line before `}` has none.
+
+`supported_wonderdraft` lists the Wonderdraft versions you have tested, and
+your mod starts only on those. Cartouche's **Wonderdraft** page shows yours.
+If it isn't `1.1.8.2`, write your version instead. Every line is explained in
 [mod.json](mod-json.md).
 
-## 3. Write the entry script
+## 3. Write the script
+
+The script is what your mod does. It's written in **GDScript**, the language
+of Godot, the engine Wonderdraft is built on. Make a second file the same way,
+name it `main.gd`, copy this in and save it:
 
 ```gdscript
 extends Node
@@ -138,55 +176,630 @@ func _ready():
 	print("hello-map: ready")
 ```
 
-The entry script must extend `Node`. Cartouche makes one instance of it,
-calls `_cartouche_init(info)` and then adds it to the tree, which runs
-`_ready`. Both methods are optional. See [The entry script](the-entry-script.md).
+Copy it with the button in the corner of the box rather than typing it. If you
+do type, every capital letter and `_` must match.
 
-## 4. Turn it on
+A `func` is a set of steps with a name. The lines under it belong to it
+because they start with a **tab**. Cartouche runs `_cartouche_init` first, then
+`_ready`. Both only print a line for now.
 
-In Cartouche, find **Hello map** in the list and turn it on. The status
-should say it is planned for your Wonderdraft version. If it says
-**unsupported**, the version in `supported_wonderdraft` doesn't match.
+> **Note:** Use tabs in the whole file: a mix of tabs and spaces may stop the
+> script from running. Visual Studio Code shows which one the Tab key types, at
+> the bottom right of its window. If it says **Spaces: 4**, click it, choose
+> **Indent Using Tabs**, then **4**.
 
-## 5. Run it
+You should have:
 
-Start Wonderdraft, or choose **Mods ▸ Restart Wonderdraft to Apply** if it
-is already open. Open the **Mods** menu: below the menu items, your mod is
-listed as **Loaded**.
-
-> **Note:** Your `print` lines go to Wonderdraft's output, which a normal
-> start doesn't show. Use a development run to see them; see
-> [Testing your mod](testing.md).
-
-## 6. Add a panel
-
-Most mods want a few settings. Replace `_cartouche_init` with:
-
-```gdscript
-func _cartouche_init(info):
-	var panel = Cartouche.CreateModTool(self, "main", "Hello map", null)
-	if panel == null:
-		return
-	panel.CreateNote("A first mod.")
-	panel.CreateCheckButton("Say hello", "hello", true)
+```
+hello-map/
+  mod.json
+  main.gd
 ```
 
-Restart Wonderdraft. **Mods ▸ Hello map** now opens a panel over the left
-edge of the map, and the check button remembers its value between starts.
-See [A settings panel](../tutorials/a-settings-panel.md).
+## 4. Run it
 
-> **Note:** Cartouche records each mod's files in its plan. It writes the
-> plan when the manager starts, when you change a mod's settings there, and
-> when you run `cartouche plan`. If you edit a mod after that, it is skipped
-> as **changed since plan**. Reopen the manager (or run `cartouche plan`)
-> before the next start. A development run does this for you; see
-> [Testing your mod](testing.md).
+1. Close Wonderdraft if it's open.
+2. In Cartouche, open the **Developer** page. Press **Use Local Project…** and
+   choose your `hello-map` folder.
+3. Press **Run in Wonderdraft**. Wonderdraft starts with your mod in it.
+4. In Wonderdraft, open the **Mods** menu. Below its other items it says
+   **Loaded: Hello map 0.1.0**.
+
+That's a working mod. You can't see its printed lines yet;
+[step 3](testing.md) shows where they go.
+
+If Wonderdraft doesn't start, Cartouche says why beside the button:
+
+| It says | What to do |
+| --- | --- |
+| **mod.json is missing** | You chose another folder, or the file has another name, such as `mod.json.txt`. |
+| **mod.json is not valid** | A quote, comma or bracket is missing. The message gives the line; look there and on the line above. |
+| **id must match …** | The `id` has a capital letter, a space or another character it can't have. |
+| **entry file not found** | The script isn't called `main.gd`. |
+| **Add Wonderdraft …** | Put the version it names in the `supported_wonderdraft` line of `mod.json`. |
+| **Start Wonderdraft once …** | Press **Start Wonderdraft** at the top of the window, close Wonderdraft, and try again. |
+| **Install Cartouche into Wonderdraft …** | Finish [setting up Cartouche](../../README.md#install) first. |
+
+If Wonderdraft starts but the **Mods** menu doesn't say **Loaded**, there is a
+mistake in `main.gd`. Copy it in again, or see
+[Find out why it doesn't start](testing.md#find-out-why-it-doesnt-start).
+
+**To try a change:** save the file, close Wonderdraft, and press **Run in
+Wonderdraft** again. Your mod isn't installed: it runs only from this button,
+and your other mods and their data are not touched.
 
 ## Next
 
-- [The example mod](../../mods/example-hello/main.gd) is a complete small mod.
+**Step 2: [A settings panel](../tutorials/a-settings-panel.md).** Give your
+mod something people can see and press.
+
+Worth reading at some point:
+
+- [The entry script](the-entry-script.md): how a script starts, and what
+  Godot 3.0, the version Wonderdraft runs, can't do that newer ones can.
 - [Rules for mods](rules.md): what a mod may and may not do.
-- [Tutorials](../README.md#tutorials): working with the map.
+
+<!-- guide/getting-started/testing.md -->
+
+# Testing your mod
+
+Find out what your mod did, and why it doesn't do what you want.
+
+This is step 3 of 5, after [A settings panel](../tutorials/a-settings-panel.md).
+
+## A development run
+
+You have been making **development runs**: each time you press **Run in
+Wonderdraft**, Cartouche starts Wonderdraft with a fresh copy of your working
+folder and keeps everything it prints. Your installed mods and their data are
+not touched.
+
+- **Choose Test Map…** opens a map with each run. It opens a copy, so your
+  original stays as it was, whatever your mod does.
+- By default only your mod loads. Tick **Include enabled mods** to test it
+  alongside the mods you normally use.
+- Each run starts with fresh mod data, so your panel is back at its defaults.
+
+## See what your mod prints
+
+`print` writes a line of your own to a file. It shows which lines ran, and what
+a value was.
+
+1. Close Wonderdraft, with its own close button. The lines may not be in the
+   file until it has closed.
+2. On the Developer page, press **Open test logs**. A folder opens.
+3. Open `wonderdraft.stdout.txt`, the **output log**. Your `print` lines are
+   there, among Wonderdraft's own.
+
+The folder also holds `loader.log`, Cartouche's own log of the start, and
+`wonderdraft.stderr.txt`, the error log. Look in the output log even for
+errors: the error log is often empty. Cartouche keeps the last 10 runs and
+deletes older ones.
+
+## Find out why it doesn't start
+
+**Mod diagnostics**, on the Developer page, shows what happened to each mod at
+the last run. Press **Refresh** if it still says it is waiting. **Copy report**
+copies it with your local paths left out, ready to paste into a bug report.
+
+| It says | What it means |
+| --- | --- |
+| Loaded (startup health unverified) | Cartouche started your script. A mistake may still have cut `_cartouche_init` or `_ready` short: [look for it with print](#find-out-why-it-does-the-wrong-thing). |
+| skipped: script failed to load | There is a mistake in how the script is written, so none of it ran. See the list below. |
+| skipped: not a Node | The script's first line isn't `extends Node`. |
+| failed: did not finish | Wonderdraft closed while your mod was starting. Using something that is `null` can do that. |
+| failed: startup declined | `_cartouche_init` returned `false`. |
+| skipped: changed since plan | A file changed while the run was starting. Run it again. |
+
+When a script fails to load, look in the output log,
+`wonderdraft.stdout.txt`, for **Parse Error**. It gives the reason, the file
+and the line number. The mistake is on that line or the one above it. Usual
+ones are:
+
+- Some lines start with spaces and others with tabs. In Visual Studio Code,
+  press F1, type **Convert Indentation to Tabs**, press Enter and save.
+- A `:` is missing at the end of a `func`, `if` or `else` line.
+- A quote or a bracket is opened and not closed.
+- Code from a newer Godot. See
+  [Godot 3.0 GDScript](the-entry-script.md#godot-30-gdscript).
+
+Try it once on purpose: delete the `:` at the end of a `func` line, run, close
+Wonderdraft and find the message. Then put it back.
+
+## Find out why it does the wrong thing
+
+Some mistakes are silent. If you call a function that doesn't exist, no log
+says so, and the script carries on with the next line. Using something that is
+`null` can close Wonderdraft at once. You find these with `print`.
+
+Suppose the **Say hello** button shows no greeting. It calls this function, and
+one name in it is misspelt:
+
+```gdscript
+func _on_say_hello():
+	var text = make_greting()
+	_greeting.text = text
+```
+
+1. Add a `print` at the start, and one after each line you doubt. Give each its
+   own words, and print the values too:
+
+   ```gdscript
+   func _on_say_hello():
+   	print("hello-map: button pressed")
+   	var text = make_greting()
+   	print("hello-map: text is ", text)
+   	_greeting.text = text
+   ```
+
+2. Run, press the button, close Wonderdraft and open the output log.
+3. Read your lines from the top:
+
+   | You see | What it means |
+   | --- | --- |
+   | Neither line | The function never ran. Look at what should call it: here, the line that makes the button. |
+   | The first line only | It stopped between the two. |
+   | Both, but the value is `Null` or wrong | The mistake is in the line that made the value: here, the misspelt name. |
+   | Both, and the value is right | The mistake is further down. Move your `print` lines there. |
+
+4. Fix it, run again, and take the `print` lines out.
+
+Three habits save time:
+
+- Change a few lines at a time, and run after each change.
+- Keep a copy of the last version that worked.
+- Check for `null` before you use something that may not be there, as the panel
+  script does with `_panel`.
+
+> **Note:** What the logs show was tested in Wonderdraft 1.1.8.2 on Windows,
+> 2026-12-24, started directly. Untested from the Developer page, and on macOS
+> and Linux.
+
+## The cartouche command
+
+Everything these pages need can be done in Cartouche's window. Cartouche also
+comes with a program without a window, `cartouche`, that you run by typing in
+a **terminal**, a window for typed commands. You need it only if you prefer it.
+
+| Instead of | You can |
+| --- | --- |
+| `cartouche validate` (checks a mod folder) | Press **Run in Wonderdraft**: it makes the same checks first, and says what is wrong. Or, for a ZIP, **Install Mod…**, then **Choose ZIP…**. |
+| `cartouche plan` (looks at your files again) | Press **Start Wonderdraft** in Cartouche. |
+| `cartouche check-listing` (checks a release for the community list) | Nothing: it runs by itself when you release with the [starter](sharing.md), and again on your pull request. |
+
+Where it is, and how to run it:
+
+**Windows.** `cartouche.exe` is in the folder you unzipped Cartouche into,
+beside `cartouche-manager.exe`. Open that folder in File Explorer, click the
+address bar, type `powershell` and press Enter. Then type:
+
+```
+.\cartouche.exe validate "C:\path\to\hello-map"
+```
+
+**macOS.** It is inside the Cartouche app. Open **Terminal** and type:
+
+```
+/Applications/Cartouche.app/Contents/MacOS/cartouche validate ~/Documents/hello-map
+```
+
+**Linux.** The `.deb` installs it with Cartouche. Open a terminal and type:
+
+```
+cartouche validate ~/Documents/hello-map
+```
+
+The last part is your mod's folder. To fill it in, type the rest and a space,
+then drag the folder onto the terminal window. When all is well it says
+`hello-map 0.1.0: package checks passed`. A line starting with `warning:`
+means your icon can't be shown; the mod still runs.
+
+Elsewhere this guide writes the command as plain `cartouche`. Use the longer
+form above for your system.
+
+## Testing outside Wonderdraft
+
+Code that uses only Godot's own classes can be tried in a stock Godot
+**3.0.6** editor. Code that touches Wonderdraft's classes or its
+[engine classes](../reference/engine-classes.md) can only run inside
+Wonderdraft.
+
+## Next
+
+**[Make it your own](make-it-your-own.md).** Turn the practice mod into one with
+your own name and idea.
+
+Then **step 4: [Sharing your mod](sharing.md)** puts it on GitHub, so other
+people can install it.
+
+<!-- guide/getting-started/make-it-your-own.md -->
+
+# Make it your own
+
+Turn the practice mod into a new mod with your own name and idea, and use the code in the tutorials.
+
+Do this between steps 3 and 4, once `hello-map` works.
+
+## 1. Give it its own name
+
+Every mod on the community list needs an id no other mod has. The page below
+builds a small mod called `map-facts`; use your own name for yours.
+
+1. Close the folder in Visual Studio Code. Copy your `hello-map` folder, and
+   rename the copy to your new id, such as `map-facts`. Keep the old one to look
+   things up in.
+2. Open the new folder in Visual Studio Code. In `mod.json`, change `id` to the
+   same id, and `name` to the name people should see, such as `Map facts`.
+3. In `main.gd`, change `"Hello map"` to that name too.
+4. On Cartouche's **Developer** page, press **Use Local Project…** and choose
+   the new folder. Press **Run in Wonderdraft**: the **Mods** menu should show
+   the new name.
+
+Choose the id with care. Once people have installed your mod, a new id makes it
+a different mod to Cartouche.
+
+## 2. Find what your idea needs
+
+| Your mod should | Read |
+| --- | --- |
+| know what map is open, or what is on it | [Reading the map](../tutorials/reading-the-map.md) |
+| add symbols | [Placing symbols with undo](../tutorials/placing-symbols-with-undo.md) |
+| add text, roads or borders | [Labels, paths and regions](../tutorials/labels-paths-regions.md) |
+| do something when a map is opened or saved | [Reacting to map open and save](../tutorials/reacting-to-map-open-and-save.md) |
+| save the map as an image | [Exporting an image](../tutorials/exporting-an-image.md) |
+| remember more than its panel's settings | [Saving mod data](../tutorials/saving-mod-data.md) |
+| do something else | [Wonderdraft's classes](../reference/wonderdraft/README.md), to see what there is to work with |
+
+Start with the smallest part of your idea that does something you can see.
+Check the [rules for mods](rules.md) early too, so you don't build something
+that can't be shared.
+
+## 3. Put a tutorial's code to work
+
+Most tutorials give you a function. A function does nothing until something
+**calls** it, which means writing its name followed by brackets, as in
+`describe_map()`. A button is an easy way to do that.
+
+This is a whole `main.gd` that puts `describe_map`, from
+[Reading the map](../tutorials/reading-the-map.md), behind a button:
+
+```gdscript
+extends Node
+
+var _panel = null
+var _answer = null
+
+
+func _cartouche_init(info):
+	_panel = Cartouche.CreateModTool(self, "main", "Map facts", null)
+	if _panel == null:
+		return
+	var button = _panel.CreateButton("Describe the map", null)
+	button.connect("pressed", self, "_on_describe")
+	_answer = _panel.CreateNote("")
+
+
+func _on_describe():
+	_answer.text = describe_map()
+
+
+# From here on, copied from the tutorial.
+
+func _global():
+	return get_node("/root/global") if has_node("/root/global") else null
+
+
+func describe_map():
+	var g = _global()
+	if g == null or g.canvas == null:
+		return "no map open"
+	return "%s, %d x %d, %s" % [
+		g.map_file_path if g.map_file_path != null else "unsaved map",
+		g.map_width, g.map_height,
+		"changed" if g.is_modified else "saved"]
+```
+
+To use any other tutorial's function, do the same three things:
+
+1. Copy the function to the end of `main.gd`. Copy any other function it uses
+   too, such as `_global` here. A file can hold each name only once.
+2. Add a button in `_cartouche_init`, and connect it to a function of your own.
+3. In that function, call the tutorial's one. If its first line has names in
+   the brackets, give it a value for each, in the same order.
+
+Two words the tutorials use:
+
+- A **node** is one part of the running program: a button, a symbol on the map,
+  your mod. Nodes sit inside other nodes, like folders in folders.
+- A **path** such as `/root/global` says where a node is.
+  `get_node("/root/global")` gets that node, so your code can use it.
+
+A mod that changes the map can spoil it. Until you trust yours, press **Choose
+Test Map…** on the **Developer** page, so each run opens a copy.
+
+## Next
+
+**Step 4: [Sharing your mod](sharing.md).** Put it on GitHub, so other people
+can install it.
+
+<!-- guide/getting-started/sharing.md -->
+
+# Sharing your mod
+
+Publish your mod so other people can install it in a few clicks, and update it later.
+
+This is step 4 of 5, after [Testing your mod](testing.md). You do it all in
+your web browser. You can practise with `hello-map`, but don't send that one to
+the community list: [make it your own](make-it-your-own.md) first. Before you publish, read the [rules for mods](rules.md).
+
+## Some words first
+
+- **GitHub** is a website where people keep and share code. It's free.
+- A **repository** is one project's folder on GitHub.
+- A **commit** is a saved change to it.
+- A **release** is a finished version people can download. Cartouche installs
+  mods from releases.
+
+## 1. Copy the starter
+
+The [starter](https://github.com/thekannen/cartouche-mod-starter) is a
+repository with everything a mod needs around it: a licence, a README to fill
+in, and a script that makes your releases.
+
+1. Sign up at [github.com](https://github.com/signup), if you have no account,
+   and confirm your email address. Stay signed in: some buttons
+   below show only then.
+2. Open the [starter](https://github.com/thekannen/cartouche-mod-starter) and
+   press **Use this template**, then **Create a new repository**.
+3. Under **Repository name**, type your mod's id, such as `hello-map`.
+4. Choose **Public**. People can't install from a private repository.
+5. Press the green button at the bottom, **Create repository**.
+
+You now have your own copy, at `github.com/YOUR_NAME/hello-map`.
+
+## 2. Put your mod in it
+
+If you want an icon, put a square PNG named `icon.png` in your working folder
+first, and add this line to your `mod.json`, below the `"id"` line:
+
+```json
+  "icon": "icon.png",
+```
+
+1. In your repository, click the folder `mod`. It holds a small example mod.
+2. Press **Add file**, then **Upload files**.
+3. Open your working folder, select the files in it, and drag them in:
+   `mod.json`, `main.gd` and any others. Don't drag the folder itself. Files
+   with the same name replace the example's.
+4. Press **Commit changes**.
+5. Check it: `mod` should list your `mod.json` and `main.gd` directly. Click
+   `mod.json`: it should show your mod's id, not `my-mod`.
+
+The folder is called `mod` whatever your mod's id is. Leave it so.
+
+## 3. Fill in the README and the licence
+
+The **README** is the page people see first. The **licence** says what others
+may do with your code; the starter's is MIT, which lets anyone use, change and
+share it.
+
+1. Go back to the front page of your repository and click `README.md`.
+2. Press the pencil (**Edit this file**).
+3. Replace the words in CAPITALS, change the title, and delete the note at the
+   top.
+4. Read **What it touches** and make it true for your mod. Say which online
+   services it uses and why, any account it needs, and any files it touches
+   outside its own data folder. If there are none, it already says so.
+5. Press **Commit changes…**, then **Commit changes**.
+6. Do the same in `LICENSE`: put your name, or your GitHub name, in place of
+   `YOUR NAME`. Change nothing else in it.
+
+## 4. Make a release
+
+1. In your repository, open the **Actions** tab. **Actions** are scripts GitHub
+   runs for you.
+2. On the left, click **Release**. On the right, press **Run workflow**.
+3. Type the version that is in your `mod.json`, such as `0.1.0`, and press the
+   green **Run workflow**.
+4. Wait about a minute, and reload the page if nothing shows. A green tick
+   means your mod is released.
+
+It packed your mod into a ZIP, published it with a second `mod.json` that
+Cartouche installs from, and ran the community list's checks on both.
+
+**A red cross?** Click the run's name. The reason is under **Annotations**.
+
+| It says | What to do |
+| --- | --- |
+| **the release is '0.2.0', but mod/mod.json says version '0.1.0'** | Run it again and type the version from `mod.json`, or change `mod.json` first. |
+| **Version 0.1.0 is already released** | Raise the version in `mod/mod.json`, then run it with the new one. |
+| **mod/mod.json is not valid JSON at line …** | A comma, quote or bracket is missing there or on the line above. |
+| **mod/mod.json is still the starter's example** | Your own files aren't in `mod` yet. Do part 2 again. |
+| **found a second mod.json, mod/hello-map/mod.json** | You uploaded the folder instead of its files. Open `mod`, then `hello-map`, choose **…** and **Delete directory**, then upload the files into `mod`. |
+| **expected exactly one folder with a mod.json in it …, found: hello-map, mod** | The same, but beside `mod`. Delete `hello-map` the same way, then upload the files into `mod`. |
+| **… is released, but the mod list would refuse it** | The lines below it say why. Fix that, raise the version and release again. |
+
+Correct the file in your working folder, then upload it into `mod` again. If you
+correct it on GitHub with the pencil instead, make the same change in your
+working folder, or your next upload brings the mistake back.
+
+## 5. Try it as a user
+
+1. In Cartouche, press **Install Mod…**.
+2. Paste this address, with your own names in it, and press **Preview URL**:
+
+   ```
+   https://github.com/YOUR_NAME/hello-map/releases/latest/download/mod.json
+   ```
+
+3. Press **Install**, and turn the mod on when Cartouche asks.
+4. Press **Start Wonderdraft** and try it.
+
+This is the **installed** copy, the same one other people get. Keep making your
+changes in your working folder, and trying them with **Run in Wonderdraft**:
+an update replaces the installed files.
+
+If it installs, it works for everyone. That address is what you give people;
+put it in your README too.
+
+## Releasing by hand
+
+You don't need this if you used the starter. It's for a mod kept somewhere
+else, or if you'd rather do it yourself.
+
+1. **Make a ZIP** of the mod folder, with `mod.json` at the root of the ZIP or
+   inside one top folder:
+
+   ```
+   my-mod-1.0.0.zip
+     my-mod/
+       mod.json
+       main.gd
+       icons/panel.png
+   ```
+
+   Version-control folders such as `.git` are ignored. Cartouche refuses a
+   ZIP that holds a file named `Wonderdraft.exe`, `Wonderdraft.x86_64` or
+   `Wonderdraft.pck`, or a `mod.json` deeper than one folder down.
+
+   To check it, press **Install Mod…** in Cartouche and choose the ZIP. That
+   ZIP is already shareable: others can install it the same way.
+
+2. **Get its SHA-256**, a long number that changes if the file does. Cartouche
+   uses it to check the download. In a terminal, in the ZIP's folder:
+
+   | System | Type |
+   | --- | --- |
+   | Windows | `certutil -hashfile my-mod-1.0.0.zip SHA256` |
+   | macOS | `shasum -a 256 my-mod-1.0.0.zip` |
+   | Linux | `sha256sum my-mod-1.0.0.zip` |
+
+3. **Write the release `mod.json`**: a copy of your `mod.json`, in another
+   folder, with two more fields. `download` is the address the ZIP will have,
+   and `sha256` is the number from the last step.
+
+   ```json
+   {
+     "app": "wonderdraft",
+     "id": "my-mod",
+     "name": "My Mod",
+     "version": "1.0.0",
+     "entry": "main.gd",
+     "supported_wonderdraft": ["1.1.8.2"],
+     "download": "https://github.com/someone/my-mod/releases/download/1.0.0/my-mod-1.0.0.zip",
+     "sha256": "<64 hex digits>"
+   }
+   ```
+
+4. **Publish the release.** On your repository's page on GitHub, click
+   **Releases**, then **Create a new release** (**Draft a new release** if you
+   have made one before). Under **Choose a tag**, type your mod's version,
+   such as `1.0.0`, and choose **Create new tag**. Drag the ZIP and the release
+   `mod.json` into the box for files, and press **Publish release**.
+
+Don't change the ZIP afterwards: its SHA-256 would no longer match.
+
+## What Cartouche does with it
+
+Users paste the release `mod.json`'s address into **Install Mod…**.
+Cartouche downloads the ZIP and checks it against `sha256` before unpacking
+anything. It also checks that the `mod.json` inside the ZIP matches the
+release one. An install from a link has 120 seconds and 128 MiB. A new mod
+starts switched off, and Cartouche asks whether to turn it on.
+
+> **Note:** Pasting the ZIP's own address also works, but then there is no
+> `sha256` to check, so Cartouche installs whatever that address serves, and
+> it never finds updates.
+> Point people at the release `mod.json`.
+
+## Updates
+
+For a mod installed from **Browse** or from a release `mod.json` address,
+Cartouche's **Check for updates** reads
+the latest release's `mod.json`. When its `version` is newer, Cartouche
+offers **Update**. The update replaces the mod's files and keeps its data
+folder.
+
+To release an update with the starter:
+
+1. In your working folder's `mod.json`, raise `version`, such as from `0.1.0`
+   to `0.1.1`. Save, and try the mod once more.
+2. Upload the changed files, `mod.json` among them, into `mod` in your
+   repository.
+3. Open **Actions**, then **Release**, press **Run workflow** and type the same
+   version.
+4. In Cartouche, press **Check for updates** to see it arrive.
+
+By hand: publish a new release with both files.
+
+## A companion program
+
+A mod may come with one separate program, such as a helper that runs next
+to Wonderdraft, built for one or more systems. List the builds in the
+release `mod.json`, one per platform:
+
+```json
+"companions": [
+  {
+    "download": "https://github.com/someone/my-mod/releases/download/1.0.0/companion-windows-x64.zip",
+    "sha256": "<64 hex digits>",
+    "platform": "windows-x64"
+  },
+  {
+    "download": "https://github.com/someone/my-mod/releases/download/1.0.0/companion-linux-x64.zip",
+    "sha256": "<64 hex digits>",
+    "platform": "linux-x64"
+  }
+],
+"companion": {
+  "download": "https://github.com/someone/my-mod/releases/download/1.0.0/companion-windows-x64.zip",
+  "sha256": "<64 hex digits>",
+  "platform": "windows-x64"
+}
+```
+
+The platforms are `windows-x64`, `linux-x64`, `macos-arm64`, `macos-x64`
+and `macos-universal`. Cartouche 1.2.0 and earlier read only `companion`,
+so repeat your Windows build there to keep offering it to them. If your mod
+needs its program, set `platforms` in `mod.json` to the systems you build
+it for, so Browse shows the others which systems it's for.
+
+- It must be a ZIP in the same repository's release as the mod.
+- Cartouche offers it only to users who installed your mod from the
+  community list, and only once the list has approved its SHA-256. The list
+  adds a hash after VirusTotal has seen the file and no engine flags it. It
+  never uploads for you: **upload the file at virustotal.com before you
+  submit.** A file VirusTotal has never seen waits.
+- Cartouche asks the user first, checks the hash and unpacks the ZIP into a
+  folder of its own. It never starts the program, and your mod must not
+  start it either.
+- A new release with a different companion is asked about again. A
+  companion the list approves after users installed your mod shows in
+  their update check as **Program available**.
+
+The list's [RULES.md](https://github.com/thekannen/cartouche-mods/blob/main/RULES.md)
+sets the rest: open source, no self-updating, and disclosure of anything
+the program sends.
+
+The starter's **Release** script doesn't add these fields: release a mod with
+a companion by hand. To check that release, run
+`cartouche check-listing owner/name --id my-mod` (see
+[The cartouche command](testing.md#the-cartouche-command)). It prints
+`companion: sha256:<hex> <url>` for each build. See
+[mod.json](../reference/cartouche/mod-json.md) for the fields.
+
+## Next: the community list
+
+Cartouche's manager has a **Browse** page that shows a community list of
+mods. The list holds pointers only: each mod stays in its author's GitHub
+repository and installs from its latest release. Listed mods follow listing
+rules on top of the [rules for every mod](rules.md): an open-source
+licence, readable code with no bundled programs, a README that discloses
+network use, no tracking, and free to use.
+
+The list is open, and anyone may submit a mod.
+**Step 5: [Submit a mod to the community list](https://knownframe.com/cartouche/docs/submit-a-mod/)**
+shows how, in your browser.
 
 <!-- guide/getting-started/mod-json.md -->
 
@@ -219,8 +832,9 @@ The short file that tells Cartouche what your mod is called, which script starts
 without it is a Wonderdraft mod, but saying so costs nothing.
 
 **id**: your mod's name for machines. It uses lowercase letters, digits
-and `-`, 2 to 40 characters, such as `grid-helper`. Your folder must have
-the same name. Pick it once: Cartouche keeps a mod's on/off setting and its
+and `-`, 2 to 40 characters, such as `grid-helper`. In Cartouche's
+mods folder, your mod's folder has the same name; installing sees to that.
+Pick it once: Cartouche keeps a mod's on/off setting and its
 data folder under this id, so a changed id is a different mod.
 
 **name**: what people see in the manager and the **Mods** menu, up to 80
@@ -235,7 +849,7 @@ when it checks for updates.
 
 **supported_wonderdraft**: the Wonderdraft versions you have tested your mod
 on. Cartouche starts your mod only on these. If a user runs another
-version, the mod stays off and shows as unsupported. They can choose
+version, the mod stays off and says **off: not declared for** that version. They can choose
 **Force** to try it on their version anyway.
 
 **icon**: a PNG in your folder, such as `icon.png`. Cartouche shows it
@@ -266,6 +880,9 @@ instead of **Install** there.
 cartouche validate path\to\grid-helper
 ```
 
+[The cartouche command](testing.md#the-cartouche-command) says where that program
+is, and what to press in Cartouche instead.
+
 This reads `mod.json`, checks every rule and finds the entry script, without
 running anything. It prints the folder's digest, which is the same one
 Cartouche sees after installing a ZIP of the folder.
@@ -288,6 +905,10 @@ rule and every error message, and the extra fields of a release
 # The entry script
 
 How Cartouche starts your mod's script, in what order, and what it hands you.
+
+A **node** is one part of the running program, such as a button or your mod.
+Nodes sit inside other nodes, like folders in folders; together they are the
+**tree**. A **path** such as `/root/Editor` says where a node is.
 
 ## The shape
 
@@ -361,7 +982,8 @@ For more ways to react to maps, see
 
 ## Declining to start
 
-If `_cartouche_init` finds that the mod can't work here, return `false`:
+If `_cartouche_init` finds that the mod can't work here, return `false`. A script
+has only one `_cartouche_init`, so put lines like these at the start of yours:
 
 ```gdscript
 func _cartouche_init(info):
@@ -378,10 +1000,16 @@ or none, means carry on.
 
 ## When a mod fails
 
-If your script has an error, Godot prints it and the function stops.
-Cartouche notices that the mod didn't finish starting. It records
-**failed: did not finish**, shows that in the **Mods** menu, and goes on
-with the next mod. One mod's error does not stop the others.
+A mistake in how the script is written, such as a missing `:`, means it can't
+load. Cartouche records **skipped: script failed to load**, shows that in the
+**Mods** menu, and goes on with the next mod.
+
+A mistake that shows only while the script runs is different. It may end the
+function it is in, but the mod still counts as loaded, and other mods start as
+usual. Wonderdraft may say nothing about it:
+[Testing your mod](testing.md#find-out-why-it-does-the-wrong-thing) shows how to
+find it. If Wonderdraft closes while your mod is starting, the outcome is
+**failed: did not finish**.
 
 ## Where to keep state
 
@@ -406,236 +1034,10 @@ particular:
 | `Crypto`, `OpenSimplexNoise` | not available (Wonderdraft has its own noise; see [Engine classes](../reference/engine-classes.md)) |
 
 `seed` is a reserved name in 3.0, so don't name a variable `seed`. Use
-`tab` indentation, as Wonderdraft's own scripts do.
+tabs to indent, and never mix tabs and spaces in one file.
 
 The [Godot 3.0 class reference](https://docs.godotengine.org/en/3.0/classes/)
 is the right one to read.
-
-<!-- guide/getting-started/testing.md -->
-
-# Testing your mod
-
-Run your work-in-progress mod in Wonderdraft without installing it, and read what happened.
-
-## A development run
-
-Open Cartouche and go to the **Developer** page.
-
-1. **Use Local Project…**: choose the folder that holds your `mod.json`.
-   It can be anywhere, such as a Git checkout.
-2. Optionally choose a test map. Cartouche copies it first, so whatever
-   happens during the run, your original map stays as it was.
-3. Close Wonderdraft, then choose **Run in Wonderdraft**.
-
-Cartouche validates the project, copies its current files into a separate
-test profile (leaving out `.git` and other version-control folders) and
-starts Wonderdraft with that profile. Your installed mods and their data
-are not touched.
-
-- By default only your project loads. Turn on **Include enabled mods** to
-  test it alongside the mods you normally use.
-- Each run starts with fresh mod data, so `info["data_dir"]` is empty.
-- Edit, close Wonderdraft and run again. Each run copies the files afresh,
-  so there's no plan to refresh by hand.
-
-## Reading the results
-
-**Mod diagnostics**, on the Developer page, shows what the loader did with
-each mod at the last start: **started**, **forced**, **skipped:** *why* or
-**failed:** *why*. **Copy report** copies it with your local paths left
-out, ready to paste into a bug report.
-
-**Open test logs** opens the last run's folder. It holds:
-
-- `loader.log`: Cartouche's own log of the start.
-- Wonderdraft's captured standard output and standard error. Your `print()`
-  lines and any GDScript errors are here.
-
-Cartouche keeps the last 10 runs and deletes older ones.
-
-| Outcome | What it means |
-| --- | --- |
-| started | `_cartouche_init` and `_ready` finished. |
-| forced | Started, on a Wonderdraft version the user forced. |
-| skipped: changed since plan | The mod's files changed after the plan was written. |
-| skipped: script failed to load | The entry script has a parse error, or could not be loaded. |
-| skipped: not a Node | The entry script doesn't extend `Node`. |
-| failed: did not finish | An error stopped `_cartouche_init` or `_ready`. The error is in the standard error log. |
-| failed: startup declined | `_cartouche_init` returned `false`. |
-
-> **Note:** A mod with an error in a function that runs later, such as a
-> signal handler, still shows **started**. Godot prints the error and
-> carries on. Check the standard error log after trying each feature.
-
-## Without the manager
-
-The command line does the same checks:
-
-```
-cartouche validate path\to\my-mod
-cartouche plan
-```
-
-`validate` checks a mod folder. It ends with a `warning:` line if your
-icon can't be shown (missing, too large, or not a PNG); the mod still runs. `plan` rewrites the start plan after you
-change an installed mod by hand.
-
-## Testing outside Wonderdraft
-
-Code that uses only Godot's own classes can be tried in a stock Godot
-**3.0.6** editor. Code that touches Wonderdraft's classes or its
-[engine classes](../reference/engine-classes.md) can only run inside
-Wonderdraft.
-
-<!-- guide/getting-started/sharing.md -->
-
-# Sharing your mod
-
-Package your mod so other people can install it in a few clicks, and update it later.
-
-## 1. Check it
-
-```
-cartouche validate path\to\my-mod
-```
-
-Fix anything it reports. It prints the folder's digest when the checks pass.
-
-## 2. Make a ZIP
-
-Zip the mod folder so that `mod.json` is at the root of the ZIP or inside
-one top folder:
-
-```
-my-mod-1.0.0.zip
-  my-mod/
-    mod.json
-    main.gd
-    icons/panel.png
-```
-
-Version-control folders such as `.git` are ignored, so zipping a checkout
-is fine. Cartouche refuses a ZIP that holds a file named `Wonderdraft.exe`,
-`Wonderdraft.x86_64` or `Wonderdraft.pck`, or a `mod.json` deeper than one
-folder down.
-
-That ZIP is already shareable. A user chooses **Install Mod…** in Cartouche
-and picks the file, reviews what it holds, and installs it. New mods start
-off; the user turns them on.
-
-## 3. Publish a release
-
-To let people install from a link and get updates, publish on a Git host
-such as GitHub:
-
-1. Make a release tagged with your mod's `version`.
-2. Attach the ZIP.
-3. Attach a **release `mod.json`**: your `mod.json` with two more fields.
-
-```json
-{
-  "app": "wonderdraft",
-  "id": "my-mod",
-  "name": "My Mod",
-  "version": "1.0.0",
-  "entry": "main.gd",
-  "supported_wonderdraft": ["1.1.8.2"],
-  "download": "https://github.com/someone/my-mod/releases/download/1.0.0/my-mod-1.0.0.zip",
-  "sha256": "<64 hex digits>"
-}
-```
-
-`download` is the ZIP's address, and `sha256` is the ZIP's SHA-256. On
-Windows:
-
-```
-certutil -hashfile my-mod-1.0.0.zip SHA256
-```
-
-On macOS, `shasum -a 256 my-mod-1.0.0.zip`; on Linux,
-`sha256sum my-mod-1.0.0.zip`.
-
-Users paste the release `mod.json`'s address into **Install Mod…**.
-Cartouche downloads the ZIP and checks it against `sha256` before unpacking
-anything. It also checks that the `mod.json` inside the ZIP matches the
-release one. An install from a link has 120 seconds and 128 MiB.
-
-> **Note:** Pasting the ZIP's own address also works, but then there is no
-> `sha256` to check, so Cartouche installs whatever that address serves.
-> Point people at the release `mod.json`.
-
-## 4. Updates
-
-For a mod installed from GitHub, Cartouche's **Check for updates** reads
-the latest release's `mod.json`. When its `version` is newer, Cartouche
-offers **Update**. The update replaces the mod's files and keeps its data
-folder. To make an update available, publish a new release with both
-files.
-
-## A companion program
-
-A mod may come with one separate program, such as a helper that runs next
-to Wonderdraft, built for one or more systems. List the builds in the
-release `mod.json`, one per platform:
-
-```json
-"companions": [
-  {
-    "download": "https://github.com/someone/my-mod/releases/download/1.0.0/companion-windows-x64.zip",
-    "sha256": "<64 hex digits>",
-    "platform": "windows-x64"
-  },
-  {
-    "download": "https://github.com/someone/my-mod/releases/download/1.0.0/companion-linux-x64.zip",
-    "sha256": "<64 hex digits>",
-    "platform": "linux-x64"
-  }
-],
-"companion": {
-  "download": "https://github.com/someone/my-mod/releases/download/1.0.0/companion-windows-x64.zip",
-  "sha256": "<64 hex digits>",
-  "platform": "windows-x64"
-}
-```
-
-The platforms are `windows-x64`, `linux-x64`, `macos-arm64`, `macos-x64`
-and `macos-universal`. Cartouche 1.2.0 and earlier read only `companion`,
-so repeat your Windows build there to keep offering it to them. If your mod
-needs its program, set `platforms` in `mod.json` to the systems you build
-it for, so Browse shows the others which systems it's for.
-
-- It must be a ZIP in the same repository's release as the mod.
-- Cartouche offers it only to users who installed your mod from the
-  community list, and only once the list has approved its SHA-256. The list
-  adds a hash after VirusTotal has seen the file and no engine flags it. It
-  never uploads for you: **upload the file at virustotal.com before you
-  submit.** A file VirusTotal has never seen waits.
-- Cartouche asks the user first, checks the hash and unpacks the ZIP into a
-  folder of its own. It never starts the program, and your mod must not
-  start it either.
-- A new release with a different companion is asked about again. A
-  companion the list approves after users installed your mod shows in
-  their update check as **Program available**.
-
-The list's [RULES.md](https://github.com/thekannen/cartouche-mods/blob/main/RULES.md)
-sets the rest: open source, no self-updating, and disclosure of anything
-the program sends.
-
-To check your release, run `cartouche check-listing owner/name --id my-mod`. It prints
-`companion: sha256:<hex> <url>` for each build. See
-[mod.json](../reference/cartouche/mod-json.md) for the fields.
-
-## The community list
-
-Cartouche's manager has a **Browse** page that shows a community list of
-mods. The list holds pointers only: each mod stays in its author's GitHub
-repository and installs from its latest release. Listed mods follow listing
-rules on top of the [rules for every mod](rules.md): an open-source
-licence, readable code with no bundled programs, a README that discloses
-network use, no tracking, and free to use.
-
-The list isn't open for submissions yet. This page will say how to submit
-once it is.
 
 <!-- guide/getting-started/rules.md -->
 
@@ -701,79 +1103,111 @@ So:
 
 Give your mod a panel in Cartouche's mod dock, with controls that remember the user's choices.
 
-## The panel
+This is step 2 of 5, after [Your first mod](../getting-started/your-first-mod.md).
+It turns `hello-map` into a mod you can see and use.
+
+## The whole script
+
+Open `main.gd` in your `hello-map` folder, delete everything in it, and copy
+this in:
 
 ```gdscript
 extends Node
 
 var _panel = null
+var _greeting = null
 
 
 func _cartouche_init(info):
-	_panel = Cartouche.CreateModTool(self, "settings", "Coastline helper", "icons/panel.png")
+	_panel = Cartouche.CreateModTool(self, "main", "Hello map", null)
 	if _panel == null:
 		return
-	_panel.CreateLabel("Coastline helper")
-	_panel.CreateNote("Roughens the coast of the open map.")
-	_panel.CreateSeparator()
+	_panel.CreateNote("Type a name and press the button.")
+	_panel.CreateLineEdit("who", "", "Your name")
+	_panel.CreateCheckButton("Say it loudly", "loud", false)
+	var button = _panel.CreateButton("Say hello", null)
+	button.connect("pressed", self, "_on_say_hello")
+	_greeting = _panel.CreateLabel("")
+
+
+func _on_say_hello():
+	var who = _panel.Get("who")
+	if who == null or who == "":
+		who = "map"
+	var text = "Hello, " + who + "!"
+	if _panel.Get("loud"):
+		text = text.to_upper()
+	_greeting.text = text
 ```
 
-`CreateModTool` adds a button to the dock (a strip over the left edge of
-the map) and an item to the **Mods** menu. Either one opens and closes the
-panel. Make the panel in `_cartouche_init`, so it is there as soon as
+## Try it
+
+1. Save the file. Close Wonderdraft if it's open, and press **Run in
+   Wonderdraft** on Cartouche's **Developer** page.
+2. Make a new map, or open one you don't mind changing. The dock is hidden on
+   the start screen.
+3. Choose **Mods ▸ Hello map**, or press the button with an **H** on the left
+   edge of the map. Your panel opens.
+4. Type a name, press **Say hello**, and the greeting appears below it.
+
+Cartouche remembers what people set in your panel. You won't see that here:
+each run from the **Developer** page starts afresh. You will once the mod is
+installed, in step 4.
+
+No panel? [Testing your mod](../getting-started/testing.md) shows how to find
+out why.
+
+## How it works
+
+**The panel.** `CreateModTool` adds a button to the dock (a strip over the left
+edge of the map) and an item to the **Mods** menu. Either one opens and closes
+the panel. Make the panel in `_cartouche_init`, so it is there as soon as
 Wonderdraft is.
 
-The icon is the path of a PNG inside your mod's folder, or `null` for a
-button that shows the panel name's first letter.
+Its last value is the button's icon: `null`, or the path of a PNG inside your
+mod's folder, such as `"icons/panel.png"`. With `null` the button shows the
+icon your `mod.json` names, or else the panel name's first letter.
 
-> **Note:** On any bad argument, `CreateModTool` and every helper return
-> `null` and write one `panel` line to `loader.log`. Check for `null`
-> before using the panel.
+> **Note:** If anything you pass is wrong, such as an icon file that isn't
+> there, `CreateModTool` makes no panel. It returns `null` and writes one
+> `panel` line to `loader.log`. That's why the script checks for `null`.
 
-## Controls that remember
+**The controls.** Each `Create…` line adds one control below the last. `"who"`
+and `"loud"` are **ids**, names you make up for the code to use. A control with
+an id saves its value whenever the user changes it, and starts from that saved
+value next time. The value you pass is only the default.
+
+**The button.** `connect` says which function to run when something happens:
+here, `_on_say_hello` when the button is `pressed`.
+
+**Reading values.** `Get(id)` returns the saved value, or `null` if the user
+hasn't changed that control yet. So fall back to your default, as the script
+does with `"map"`.
+
+## More controls
+
+These lines go in `_cartouche_init`, with the others:
 
 ```gdscript
 	var strength = _panel.CreateSlider("strength", 0.5, 0.0, 1.0, 0.05, false)
 	strength.connect("value_changed", self, "_on_strength")
-	_panel.CreateCheckButton("Keep islands", "islands", true)
 	_panel.CreateLabeledDropdownMenu("style", "Style", ["Gentle", "Jagged"], 0)
-	_panel.CreateLineEdit("prefix", "", "Label prefix")
+	_panel.CreateSeparator()
 ```
 
-The first text argument of each of these is the control's **id**. A
-control with an id saves its value whenever the user changes it, and
-starts from that saved value next time. The value you pass is only the
-default.
-
-Each helper returns the Godot control it made: an `HSlider`, a
-`CheckButton`, an `OptionButton` or a `LineEdit`. Connect their normal
-signals.
-
-## Reading values
+A slider also needs its function, at the end of the file:
 
 ```gdscript
 func _on_strength(value):
 	print("strength is now ", value)
-
-
-func _run():
-	var keep_islands = _panel.Get("islands")
-	if keep_islands == null:
-		keep_islands = true
-	print("style index: ", _panel.Get("style"))
 ```
 
-`Get(id)` returns the saved value, or `null` if the user hasn't changed
-that control yet. So fall back to your default.
-
-## A button that does something
-
-```gdscript
-	var run = _panel.CreateButton("Roughen now", null)
-	run.connect("pressed", self, "_run")
-```
+Each helper returns the Godot control it made: an `HSlider`, a `CheckButton`,
+an `OptionButton` or a `LineEdit`. Connect their normal signals.
 
 ## Your own controls
+
+These lines go in `_cartouche_init` too:
 
 ```gdscript
 	var picker = ColorPickerButton.new()
@@ -787,12 +1221,14 @@ not saved for you; see [Saving mod data](saving-mod-data.md).
 > **Note:** Cartouche sets no colours or fonts. Panels use Wonderdraft's
 > own look, and they stay open while Wonderdraft opens maps.
 
-Reference: [Cartouche.CreateModTool](../reference/cartouche/cartouche.md),
-[ModTool](../reference/cartouche/mod-tool.md).
+## Next
 
-Verified in stock Godot 3.0.6 by Cartouche's fixture cases `mod-panel`,
-`mod-panel-bad-args`, `panel-values`, `panel-values-corrupt` and
-`dock-reload`. How the dock looks inside Wonderdraft is untested.
+**Step 3: [Testing your mod](../getting-started/testing.md).** See what your
+mod prints, and find out why something doesn't work.
+
+Reference: [Cartouche.CreateModTool](../reference/cartouche/cartouche.md),
+[ModTool](../reference/cartouche/mod-tool.md). What has been checked, and
+where, is at the end of [Saved values](../reference/cartouche/mod-tool.md#saved-values).
 
 <!-- guide/tutorials/saving-mod-data.md -->
 
@@ -811,6 +1247,10 @@ var _data_dir = ""
 func _cartouche_init(info):
 	_data_dir = info["data_dir"]
 ```
+
+If your script already has a `_cartouche_init`, don't add a second one: put the
+`var _data_dir` line at the top of the file, and the `_data_dir = …` line inside
+the one you have. The functions below need both.
 
 `info["data_dir"]` is a folder Cartouche made for your mod. It survives
 Wonderdraft restarts and updates of your mod. It is kept when the user
@@ -838,7 +1278,7 @@ func save_state(state):
 ```
 
 Write to a temporary file, then rename it over the real one. If Wonderdraft
-closes halfway through, the old file is still whole.
+closes halfway through, one whole file is left, and `load_state` below finds it.
 
 ## Load it back
 
@@ -846,6 +1286,8 @@ closes halfway through, the old file is still whole.
 func load_state():
 	var path = _data_dir + "/state.json"
 	var f = File.new()
+	if not f.file_exists(path):
+		path += ".tmp"
 	if not f.file_exists(path) or f.open(path, File.READ) != OK:
 		return {}
 	var text = f.get_as_text()
@@ -883,6 +1325,11 @@ as written.
 # Reading the map
 
 Find out what map is open, how big it is, and what is on it.
+
+To use the functions on this page, copy them into your `main.gd` and call them
+from something, such as a button.
+[Make it your own](../getting-started/make-it-your-own.md#3-put-a-tutorials-code-to-work)
+does that with the first one.
 
 ## Wonderdraft's globals
 
@@ -1002,9 +1449,8 @@ func place_symbol(texture_path, position, radius):
 
 Four steps, all in one function:
 
-1. **`load_sprite(record)`** on the symbol brush places one symbol. It is
-   the same call Wonderdraft uses when it opens a map, so `record` has the
-   shape of one symbol in a saved map.
+1. **`load_sprite(record)`** on the symbol brush places one symbol. `record`
+   has the same shape as one symbol in a saved map.
 2. **`serialize_sprites([node])`** turns the new node into the form undo
    records keep.
 3. **`record_sprites(brush, serialized, false)`** adds one undo step.
@@ -1038,6 +1484,28 @@ grouped as `symbols`, `trees` and `mountains`, then by set. A texture's
 > **Note:** Use the textures Wonderdraft has already loaded, as above. Never
 > list or read files out of Wonderdraft's pack yourself; that is not
 > allowed. See [Rules for mods](../getting-started/rules.md).
+
+## Try it
+
+This puts one symbol in the middle of the open map. Connect it to a button, as
+[Make it your own](../getting-started/make-it-your-own.md#3-put-a-tutorials-code-to-work)
+shows, with both functions above in the same file:
+
+```gdscript
+func _on_place():
+	var g = get_node("/root/global")
+	if g.canvas == null:
+		print("my-mod: open a map first")
+		return
+	var sets = g.sprites_lookup["symbols"].keys()
+	var texture = first_texture_in_set("symbols", sets[0]) if sets.size() > 0 else ""
+	if texture == "":
+		print("my-mod: no symbols found")
+		return
+	place_symbol(texture, Vector2(g.map_width, g.map_height) / 2, 43)
+```
+
+To see the names of the sets, print them: `print(sets)`.
 
 ## Size and spacing
 
@@ -1119,6 +1587,25 @@ itself. `set_text` then sets its text.
 
 > **Note:** Leave the font alone. Setting a font by name on a label once
 > closed Wonderdraft; the label panel's font list is the safe way.
+
+## Try it
+
+This adds a red label in the middle of the open map. Connect it to a button, as
+[Make it your own](../getting-started/make-it-your-own.md#3-put-a-tutorials-code-to-work)
+shows:
+
+```gdscript
+func _on_label():
+	var g = get_node("/root/global")
+	if g.canvas == null:
+		print("my-mod: open a map first")
+		return
+	add_label("Here be dragons", Vector2(g.map_width, g.map_height) / 2, 48, Color(0.7, 0.1, 0.1))
+```
+
+The next two functions work the same way. Their `points` is a list of places on
+the map, such as `[Vector2(200, 200), Vector2(600, 300), Vector2(900, 800)]`, and
+their style is a texture, such as `g.path_styles[0]` or `g.border_styles[0]`.
 
 ## A path
 
@@ -1209,19 +1696,18 @@ Notice when the user opens, creates or saves a map, and do your mod's work at th
 ## Watch, don't hook
 
 Wonderdraft has no "map opened" signal for mods. The steady way is to check
-a few values a couple of times a second, and act when they change:
+a few values several times a second, and act when they change:
 
 ```gdscript
 extends Node
 
-var _last_path = null
 var _last_canvas = null
 var _was_saving = false
 
 
 func _ready():
 	var timer = Timer.new()
-	timer.wait_time = 0.5
+	timer.wait_time = 0.1
 	timer.connect("timeout", self, "_check")
 	add_child(timer)
 	timer.start()
@@ -1231,9 +1717,8 @@ func _check():
 	if not has_node("/root/global"):
 		return
 	var g = get_node("/root/global")
-	if g.canvas != _last_canvas or g.map_file_path != _last_path:
+	if g.canvas != _last_canvas:
 		_last_canvas = g.canvas
-		_last_path = g.map_file_path
 		if g.canvas != null:
 			_on_map_changed(g.map_file_path)
 	if _was_saving and not g.is_saving:
@@ -1251,9 +1736,10 @@ func _on_saved(path):
 
 A `Timer` child keeps the check cheap and out of every frame.
 
-- **A map opened or was created:** the canvas or `map_file_path` changes.
-  A new, unsaved map has `map_file_path` of `null`.
-- **A save finished:** `is_saving` goes from `true` back to `false`.
+- **A map opened or was created:** the canvas changes. A new, unsaved map
+  has `map_file_path` of `null`.
+- **A save finished:** `is_saving` goes from `true` back to `false`. A save
+  shorter than the timer's 0.1 seconds can be missed.
 
 > **Note:** Opening a map from the start screen finishes later than the
 > call: `map_file_path` is set at once, and the map is ready when the start
@@ -1318,8 +1804,8 @@ func export_png(path):
 
 Wonderdraft's [ExportDialog](../reference/wonderdraft/ExportDialog.md)
 keeps the export settings in its own properties. Picking a file in it emits
-`file_selected(path)`, and its handler renders the whole map at full size
-to that file. Your mod emits the same signal with a path of its own.
+`file_selected(path)`, and Wonderdraft saves the whole map at full size to
+that file. Your mod emits the same signal with a path of its own.
 
 | Property | Values |
 | --- | --- |
@@ -1337,6 +1823,26 @@ step and doesn't change the map.
 
 > **Note:** Ask the user where to save, or save inside your data folder.
 > Never overwrite a file the user didn't choose.
+
+## Try it
+
+This saves the open map as `my-map.png` in your mod's data folder. Connect it to
+a button, as
+[Make it your own](../getting-started/make-it-your-own.md#3-put-a-tutorials-code-to-work)
+shows. `_data_dir` comes from [Saving mod data](saving-mod-data.md):
+
+```gdscript
+func _on_export():
+	if get_node("/root/global").canvas == null:
+		print("my-mod: open a map first")
+		return
+	if not export_png(_data_dir + "/my-map.png"):
+		print("my-mod: Wonderdraft is busy; try again")
+```
+
+To find the picture after a development run, press **Open test logs** on
+Cartouche's **Developer** page, then open `data` and the folder with your mod's
+id. Copy it out if you want to keep it: old runs are deleted.
 
 ## What is allowed
 
@@ -1372,8 +1878,8 @@ defences.
 ```
 
 Cartouche starts your mod only on the Wonderdraft versions in your
-`mod.json`. After an update, users see your mod as unsupported until you
-test it and publish a release that lists the new version. A user can still
+`mod.json`. After an update, your mod stays off for users, marked **off: not
+declared for** their version, until you test it and publish a release that lists the new version. A user can still
 choose **Force** to try it.
 
 > **Note:** When Wonderdraft itself changes, Cartouche pauses all mods
@@ -1404,9 +1910,9 @@ func place_if_possible(record):
 - `object.has_method("name")` before calling a method.
 - `"name" in object` before reading a property.
 
-Godot 3.0 stops the current function at a missing method or node, prints
-an error, and carries on with everything else. A check turns that into a
-clear message.
+Wonderdraft may carry on without a word after a call to a method that isn't
+there, and using a missing node or value can close it. A check turns that into
+a clear message.
 
 > **Note:** Godot 3.0 has no `has_signal`. Look through
 > `object.get_signal_list()` instead.
@@ -1414,7 +1920,8 @@ clear message.
 ## 3. Decline to start
 
 Check what you depend on in `_cartouche_init`, and return `false` if
-something is missing:
+something is missing. Put lines like these at the start of your own
+`_cartouche_init`; a script has only one:
 
 ```gdscript
 func _cartouche_init(info):
@@ -1484,7 +1991,7 @@ Wonderdraft's editor scene, so it stays when Wonderdraft reloads the editor
 
 | Name | Value | Description |
 | --- | --- | --- |
-| `LOADER_VERSION` | `"1.0.0"` | The loader's version. Compare it to require a minimum Cartouche. |
+| `LOADER_VERSION` | `"1.2.2"` | The loader's version. Compare it to require a minimum Cartouche. |
 
 ## Method Descriptions
 
@@ -1514,7 +2021,7 @@ On bad arguments it writes one `panel` line to `loader.log` and returns
 
 ```gdscript
 func _cartouche_init(info):
-	var panel = Cartouche.CreateModTool(self, "settings", "My Mod", "icons/panel.png")
+	var panel = Cartouche.CreateModTool(self, "settings", "My Mod", null)
 	if panel == null:
 		return
 	panel.CreateLabel("Options")
@@ -1550,8 +2057,8 @@ Each outcome is one of: **started**, **forced**, **skipped:** *reason*, or
 
 The loader writes to `loader.log` in the state folder
 (`%USERPROFILE%\.cartouche` on Windows, `~/.cartouche` on macOS and
-Linux): one line per mod outcome, plus one
-per refused panel call. Your own `print()` output goes to Wonderdraft's
+Linux), or in the run's own folder for a development run: one line per mod
+outcome, plus one per refused panel call or unreadable icon. Your own `print()` output goes to Wonderdraft's
 standard output, which a **Run in Wonderdraft** development run captures.
 
 <!-- guide/reference/cartouche/mod-tool.md -->
@@ -1695,8 +2202,22 @@ moved aside to `cartouche-panel.json.bad`. A remembered value of the wrong
 kind for its control is ignored.
 
 Verified in stock Godot 3.0.6 by the loader's fixture cases (`mod-panel`,
-`panel-values`, `panel-values-corrupt`, `panel-values-tmp-only`). How the
-dock looks inside Wonderdraft is untested.
+`panel-values`, `panel-values-corrupt`, `panel-values-tmp-only`,
+`dock-reload`).
+
+Verified in Wonderdraft 1.1.8.2:
+
+- On Windows, 2026-12-04 and 2026-12-05, with a panel of a note and a check
+  button: the dock's button, tooltip and icon; the panel in Wonderdraft's
+  look; the dock hidden on the start screen; the panel staying open when
+  another map opens, and following the window's size and the skin;
+  Wonderdraft's menus drawn over it; painting on the map beside it; the check
+  button's value kept after a restart.
+- On macOS, 2026-12-22, with the panels of two released mods: check buttons
+  that fit and can be read, dragging a slider, its value kept after a restart,
+  and opening and closing the panel from the dock and the **Mods** menu.
+
+Untested there: how the dropdown and the text box look, and the dock on Linux.
 
 ## Example
 
@@ -1704,6 +2225,7 @@ dock looks inside Wonderdraft is untested.
 extends Node
 
 var _panel = null
+var _spacing = null
 
 
 func _cartouche_init(info):
@@ -1713,12 +2235,12 @@ func _cartouche_init(info):
 	_panel.CreateNote("Draws a helper grid over the map.")
 	var on = _panel.CreateCheckButton("Show grid", "show", true)
 	on.connect("toggled", self, "_on_show")
-	_panel.CreateSlider("spacing", 70.0, 10.0, 300.0, 1.0, false)
+	_spacing = _panel.CreateSlider("spacing", 70.0, 10.0, 300.0, 1.0, false)
 	_panel.CreateLabeledDropdownMenu("style", "Style", ["Lines", "Dots"], 0)
 
 
 func _on_show(pressed):
-	print("grid shown: ", pressed, ", spacing ", _panel.Get("spacing"))
+	print("grid shown: ", pressed, ", spacing ", _spacing.value)
 ```
 
 <!-- guide/reference/cartouche/info.md -->
@@ -1819,7 +2341,7 @@ below. Fields Cartouche does not know are ignored.
 | Field | Type | Required | Rule |
 | --- | --- | --- | --- |
 | `app` | String | no | The app the mod is for: `wonderdraft` (any case). A mod without it is a Wonderdraft mod. |
-| `id` | String | yes | 2 to 40 characters: lowercase letters, digits and `-`, starting with a letter or digit. The mod's folder must have this name. |
+| `id` | String | yes | 2 to 40 characters: lowercase letters, digits and `-`, starting with a letter or digit. In Cartouche's mods folder, the mod's folder must have this name; installing sees to that. |
 | `name` | String | yes | 1 to 80 characters. Shown in the manager and the Mods menu. |
 | `version` | String | yes | Not empty. Any scheme; Cartouche compares release versions as `X.Y.Z` when it checks for updates. |
 | `entry` | String | yes | The entry script: a relative path with `/` separators, ending in `.gd`, with no `..`, `.`, drive, colon or leading slash. The file must exist. |
@@ -1905,17 +2427,20 @@ on the mod's details in the manager, in `cartouche validate`
 ## The folder
 
 - Every file and folder name in the mod must be ASCII.
+- At most 5000 files, in folders at most 16 deep.
+- No links (shortcuts made by the file system): **link in mod folder**.
 - Version-control folders (`.git`, `.hg`, `.svn` and the like) are skipped,
   both in `cartouche validate` and when Cartouche installs a ZIP.
 - In a ZIP, `mod.json` must be at the root or inside one top folder.
 - Cartouche refuses a package that contains a file named `Wonderdraft.exe`,
-  `Wonderdraft.x86_64` or `Wonderdraft.pck`.
+  `Wonderdraft.x86_64` or `Wonderdraft.pck`: **Wonderdraft installation file in
+  mod folder**.
 
 ## When a mod runs
 
 Cartouche plans a mod for a start only if it is turned on and the running
 Wonderdraft version is in `supported_wonderdraft`. If the version isn't
-listed, the mod stays off and shows as unsupported. The user can choose
+listed, the mod stays off and says **off: not declared for** that version. The user can choose
 **Force** to try it anyway, for that one Wonderdraft version. After a
 Wonderdraft update, list the new version once you have tested it, and
 publish a new release.
@@ -1926,13 +2451,16 @@ Check a mod before you share it:
 cartouche validate path\to\grid-helper
 ```
 
+[The cartouche command](../../getting-started/testing.md#the-cartouche-command) says where that program
+is, and what to press in Cartouche instead.
+
 The rules on this page come from Cartouche's own tests.
 
 <!-- guide/reference/wonderdraft/README.md -->
 
 # Wonderdraft classes
 
-Every class in Wonderdraft's scripts, with its signals, properties and methods, grouped by what it does.
+The parts of Wonderdraft a mod can work with, with their signals, properties and methods, grouped by what they do.
 
 Wonderdraft is not built for mods: these are its own classes, and names can change in any update. Prefer the members described here. Wonderdraft's internals (names starting with `_`) are left out. See [Surviving Wonderdraft updates](../../tutorials/surviving-wonderdraft-updates.md).
 
@@ -2180,15 +2708,14 @@ Classes Wonderdraft's own build of Godot 3.0 adds. Stock Godot's docs don't cove
 
 ## Description
 
-Wonderdraft runs on a custom build of Godot 3.0. Its scripts use seven
-classes that stock Godot 3.0.6 does not have. A mod can use them too,
+Wonderdraft runs on a custom build of Godot 3.0. It has seven classes that
+stock Godot 3.0.6 does not have. A mod can use them too,
 because the mod runs inside that same engine. However:
 
 - Wonderdraft's build reports no argument lists for these classes. Godot's
   `get_method_list()` gives names, with arguments shown as `arg0`, `arg1`, ...
-- None of them is documented by their author. The shapes below are how
-  Wonderdraft's own scripts use them, described in our words. Anything not
-  marked verified is **untested** from a mod.
+- None of them is documented by their author. The shapes below are our
+  own notes. Anything not marked verified is **untested** from a mod.
 - A mod that names one of these classes cannot run in stock Godot, so
   Cartouche's fixture tests can't load it. Guard such code, or keep it in a
   script you load only inside Wonderdraft.

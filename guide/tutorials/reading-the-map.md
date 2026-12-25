@@ -2,6 +2,11 @@
 
 Find out what map is open, how big it is, and what is on it.
 
+To use the functions on this page, copy them into your `main.gd` and call them
+from something, such as a button.
+[Make it your own](../getting-started/make-it-your-own.md#3-put-a-tutorials-code-to-work)
+does that with the first one.
+
 ## Wonderdraft's globals
 
 ```gdscript
