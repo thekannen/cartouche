@@ -44,6 +44,8 @@ classes, with undo.
 - **Get started:** [make your first mod](https://knownframe.com/cartouche/docs/mods/your-first-mod/), with no experience needed,
   or copy the [starter](https://github.com/thekannen/cartouche-mod-starter),
   which also makes your releases.
+- **Already know how to code?** [Watch a mod being made](https://youtu.be/q7-iibXDuFU):
+  about 50 lines, from the first file to sharing it. No Godot experience needed.
 - **Learn more:** the [developer guide](guide/README.md), its
   [tutorials](guide/README.md#tutorials) (panels, symbols, labels, paths,
   regions, export), and the
@@ -60,6 +62,10 @@ classes, with undo.
 ## Install
 
 Windows, macOS or Linux, with your own copy of Wonderdraft.
+
+Prefer to watch?
+[Wonderdraft Can Be Modded: Free Mod Manager Setup](https://youtu.be/b5eVxz_NyEM)
+goes from the download to your first mods, on Windows.
 
 ### Windows
 

@@ -31,6 +31,9 @@ More to know:
 - [The entry script](getting-started/the-entry-script.md): how your script starts, and Godot 3.0's GDScript.
 - [Rules for mods](getting-started/rules.md): what no mod may do.
 
+Already know how to code, but new to Godot? [This video](https://youtu.be/q7-iibXDuFU)
+builds a real mod of about 50 lines, from the first file to sharing it.
+
 ## Tutorials
 
 One idea each, with short code you can copy.
